@@ -1,0 +1,6 @@
+{
+  "name": "BriefReady",
+  "description": "Turn unclear client requests into structured, evidence-backed, build-ready project briefs using Groq AI and PostgreSQL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

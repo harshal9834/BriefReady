@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BriefReady Meeting Companion</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark">B</span>
+        <div>
+          <div class="brand-name">BriefReady</div>
+          <div class="brand-sub">Meeting Intelligence Companion</div>
+        </div>
+      </div>
+      <span id="platform-label" class="platform-meta">Checking tab...</span>
+    </header>
+
+    <main class="container">
+      <!-- 1. Server Connection -->
+      <section class="card">
+        <div class="section-head">
+          <h2>1. Connect to BriefReady</h2>
+          <button type="button" id="disconnect-btn" class="link-btn hidden">
+            Clear Token
+          </button>
+        </div>
+
+        <div class="field">
+          <label for="server-url">BriefReady Server URL</label>
+          <input
+            id="server-url"
+            type="url"
+            placeholder="https://your-briefready-url.run.app"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="field">
+          <label for="session-token">Session Bearer Token (from BriefReady → Chrome Extension tab)</label>
+          <input
+            id="session-token"
+            type="password"
+            placeholder="Paste 1-hour session token"
+            autocomplete="off"
+          />
+        </div>
+
+        <button type="button" id="connect-btn" class="btn btn-primary full-width">
+          Connect &amp; Load Projects
+        </button>
+
+        <p id="connect-status" class="status-text"></p>
+      </section>
+
+      <!-- 2. Linked Project & Open Requirements Checklist -->
+      <section class="card" id="project-section">
+        <div class="section-head">
+          <h2>2. Compare With Project Brief</h2>
+        </div>
+
+        <div class="field">
+          <label for="project-select">BriefReady Project (Optional)</label>
+          <select id="project-select">
+            <option value="">Standalone meeting (no project linked)</option>
+          </select>
+        </div>
+
+        <div id="project-checklist" class="checklist hidden">
+          <div class="checklist-title">Open items to verify during this call:</div>
+          <ul id="checklist-items"></ul>
+        </div>
+      </section>
+
+      <!-- 3. Consent-Gated Capture & Transcript -->
+      <section class="card">
+        <div class="section-head">
+          <h2>3. Meeting Capture &amp; Notes</h2>
+          <span id="word-count" class="mono-meta">0 words</span>
+        </div>
+
+        <div class="field">
+          <label for="project-name">Project Name</label>
+          <input
+            id="project-name"
+            type="text"
+            maxlength="160"
+            placeholder="e.g., E-Commerce Storefront"
+          />
+        </div>
+
+        <div class="field">
+          <label for="meeting-title">Meeting Title</label>
+          <input
+            id="meeting-title"
+            type="text"
+            maxlength="200"
+            placeholder="e.g., Discovery & Checkout Scope Call"
+          />
+        </div>
+
+        <label class="consent-box">
+          <input id="consent-checkbox" type="checkbox" />
+          <span>
+            <strong>Participant consent confirmed:</strong> All attendees know
+            this call's captions/notes are being captured for BriefReady
+            requirement analysis.
+          </span>
+        </label>
+
+        <div class="button-row">
+          <button type="button" id="toggle-capture-btn" class="btn btn-secondary">
+            Start Live Captions
+          </button>
+          <button type="button" id="clear-transcript-btn" class="btn btn-ghost">
+            Clear
+          </button>
+        </div>
+
+        <p id="capture-status" class="status-text">
+          Turn on Closed Captions (CC) in your call, or type/paste notes below.
+        </p>
+
+        <div class="field">
+          <label for="transcript-text">Captured Captions / Meeting Notes</label>
+          <textarea
+            id="transcript-text"
+            rows="8"
+            placeholder="[10:15:02] Client: We need Stripe checkout and mobile responsiveness..."
+          ></textarea>
+        </div>
+
+        <button type="button" id="send-btn" class="btn btn-primary full-width">
+          Send to BriefReady &amp; Analyze
+        </button>
+
+        <p id="send-status" class="status-text"></p>
+      </section>
+
+      <!-- 4. Analysis Summary Result -->
+      <section class="card hidden" id="result-section">
+        <div class="section-head">
+          <h2>Meeting Analysis Summary</h2>
+          <a id="open-dashboard-link" class="link-btn" target="_blank" rel="noopener noreferrer">
+            Open Full Report
+          </a>
+        </div>
+        <div id="result-metrics" class="metrics-grid"></div>
+        <div id="result-readiness" class="readiness-box"></div>
+        <div id="result-questions-wrap" class="result-list-wrap hidden">
+          <div class="checklist-title">Priority follow-up questions:</div>
+          <ul id="result-questions"></ul>
+        </div>
+      </section>
+    </main>
+
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

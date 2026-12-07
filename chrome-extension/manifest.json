@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "BriefReady Meeting Companion",
+  "version": "1.0.0",
+  "description": "Consent-gated live caption capture and requirement gap checklist for Google Meet, Zoom Web, and Microsoft Teams Web.",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://meet.google.com/*",
+    "https://app.zoom.us/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*",
+    "https://*.run.app/*",
+    "http://localhost:3000/*"
+  ],
+  "action": {
+    "default_title": "Open BriefReady Companion"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*",
+        "https://app.zoom.us/*",
+        "https://teams.microsoft.com/*",
+        "https://teams.live.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
