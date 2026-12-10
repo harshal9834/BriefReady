@@ -4,7 +4,36 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function getAllowedHosts(): string[] {
+  const hosts = new Set<string>([
+    'localhost',
+    '127.0.0.1',
+    'briefready-0r0q.onrender.com',
+  ]);
+
+  const renderHost = process.env.RENDER_EXTERNAL_HOSTNAME?.trim();
+  if (renderHost) {
+    hosts.add(renderHost);
+  }
+
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl) {
+    try {
+      const parsed = new URL(appUrl);
+      if (parsed.hostname) {
+        hosts.add(parsed.hostname);
+      }
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  return Array.from(hosts);
+}
+
 export default defineConfig(() => {
+  const allowedHosts = getAllowedHosts();
+
   return {
     plugins: [
       react(),
@@ -39,6 +68,10 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      allowedHosts,
+    },
+    preview: {
+      allowedHosts,
     },
   };
 });

@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { getServerConfig, validateStartupEnv } from './src/config/env.ts';
 import { apiRouter } from './src/routes/api.ts';
 
@@ -16,6 +16,7 @@ async function startServer() {
 
   // Enforce strict JSON body size limit and basic security headers
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
 
   // Scoped CORS exclusively for unpacked/installed Chrome Extension Side Panel requests
@@ -71,22 +72,40 @@ async function startServer() {
     }
   );
 
-  if (!isProd) {
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const isRenderRuntime =
+    process.env.RENDER === 'true' ||
+    Boolean(process.env.RENDER_EXTERNAL_HOSTNAME);
+  const isStartScript = process.env.npm_lifecycle_event === 'start';
+  const serveProductionBundle =
+    isProd || isStartScript || (isRenderRuntime && fs.existsSync(distIndexPath));
+
+  if (!serveProductionBundle) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    if (!fs.existsSync(distIndexPath)) {
+      throw new Error(
+        `Production frontend bundle not found at ${distIndexPath}. Run "npm run build" before starting the production server.`
+      );
+    }
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(distIndexPath);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`BriefReady server running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `BriefReady server running on http://0.0.0.0:${PORT} (${
+        serveProductionBundle ? 'production static dist' : 'vite dev middleware'
+      })`
+    );
   });
 }
 
