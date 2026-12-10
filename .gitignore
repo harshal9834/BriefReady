@@ -4,5 +4,20 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment variable files (keep safe templates)
+.env
+.env.*
+.env.local
+.env.production
 !.env.example
+!.env.template
+!.env.local.example
+
+# Service accounts, keys, and local Firebase config
+serviceAccountKey.json
+firebase-adminsdk*.json
+firebase-applet-config.json
+*.pem
+*.key
+credentials.json

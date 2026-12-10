@@ -27,10 +27,12 @@ import {
   updateProjectMeta,
   updateRequirementRecord,
 } from '../db/projectsRepo.ts';
+import { authRouter } from './auth.ts';
 import { meetingsRouter } from './meetings.ts';
 
 export const apiRouter = Router();
 
+apiRouter.use('/auth', authRouter);
 apiRouter.use('/meetings', meetingsRouter);
 
 apiRouter.get('/health', (_req, res) => {

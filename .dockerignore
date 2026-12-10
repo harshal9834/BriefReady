@@ -1,0 +1,24 @@
+# Version control & OS metadata
+.git
+.gitignore
+.DS_Store
+*.log
+
+# Dependencies & build outputs (rebuilt inside Docker)
+node_modules
+dist
+build
+coverage
+
+# Local environment & secret files (never bake into image)
+.env
+.env.*
+!.env.example
+!.env.local.example
+serviceAccountKey.json
+firebase-adminsdk*.json
+firebase-applet-config.json
+credentials.json
+*.pem
+*.key
+

@@ -34,7 +34,7 @@ const SUPPORTED_PLATFORMS = [
 ];
 
 export function ChromeExtensionPanel({ onNotify }: ChromeExtensionPanelProps) {
-  const { getIdToken } = useAuth();
+  const { getShortLivedToken } = useAuth();
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [showToken, setShowToken] = useState(false);
@@ -58,7 +58,7 @@ export function ChromeExtensionPanel({ onNotify }: ChromeExtensionPanelProps) {
   const handleGenerateAndCopyToken = async () => {
     setGeneratingToken(true);
     try {
-      const token = await getIdToken();
+      const token = await getShortLivedToken();
       setSessionToken(token);
       try {
         await navigator.clipboard.writeText(token);

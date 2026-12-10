@@ -1,5 +1,4 @@
-import Groq from 'groq-sdk';
-import { GroqServiceError } from './groqService.ts';
+import { createGroqClient, GroqServiceError } from './groqService.ts';
 import { findExactSourceQuote } from './requirementService.ts';
 import {
   GroqMeetingAnalysisResponseSchema,
@@ -71,7 +70,6 @@ export interface VerifiedMeetingAnalysisPayload {
   readinessReason: string;
 }
 
-const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
 const MEETING_TIMEOUT_MS = 45000;
 
 function extractJsonPayload(rawContent: string): unknown {
@@ -96,21 +94,7 @@ function extractJsonPayload(rawContent: string): unknown {
 async function callGroqMeetingJson(
   userPrompt: string
 ): Promise<GroqMeetingAnalysisResponse> {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey || apiKey === 'YOUR_GROQ_API_KEY') {
-    throw new GroqServiceError(
-      'Groq API key is not configured. Add GROQ_API_KEY in AI Studio Settings → Secrets to analyze meeting transcripts.',
-      503,
-      'GROQ_API_KEY_MISSING'
-    );
-  }
-
-  const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
-  const client = new Groq({
-    apiKey,
-    timeout: MEETING_TIMEOUT_MS,
-    maxRetries: 0,
-  });
+  const { client, model } = createGroqClient(MEETING_TIMEOUT_MS);
 
   // Allow up to 1 safe retry if the model returns invalid JSON
   let lastParseError: string | null = null;

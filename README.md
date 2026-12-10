@@ -2,7 +2,7 @@
 
 **Turn Unclear Client Requests & Meetings into Clear, Build-Ready Project Briefs.**
 
-BriefReady is a full-stack AI-powered project requirement intelligence platform built with React, Express, PostgreSQL (Drizzle ORM), Firebase Authentication, and the Groq LLM API.
+BriefReady is a full-stack AI-powered project requirement intelligence platform built with React, Express, PostgreSQL (Drizzle ORM), JWT Authentication, and the Groq LLM API.
 
 ## Core Modules
 
@@ -25,14 +25,24 @@ BriefReady is a full-stack AI-powered project requirement intelligence platform 
 
 ## Environment Configuration
 
-Configure in `.env` or AI Studio **Settings → Secrets**:
+Copy the environment templates and populate your local values (neither `.env` nor `.env.local` is tracked by Git):
 
-```env
-GROQ_API_KEY="YOUR_GROQ_API_KEY"
-GROQ_MODEL="llama-3.3-70b-versatile"
+1. **Backend (`.env`, copied from `.env.example`)** — Server-only secrets and runtime settings (never expose to the frontend):
+   - `GROQ_API_KEY`, `GROQ_MODEL` (required for Groq AI analysis)
+   - `JWT_SECRET`, `JWT_EXPIRES_IN` (required for signed HS256 JWT user sessions)
+   - `DATABASE_URL` or `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME` (`SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD` for `drizzle-kit`)
+2. **Frontend (`.env.local`, copied from `.env.local.example`)** — Optional public `VITE_GOOGLE_CLIENT_ID` for Google Meet & Drive OAuth sync. Never put `JWT_SECRET`, `GROQ_API_KEY`, or database credentials in `VITE_` variables.
+
+For production hosting (Cloud Run, Docker, or CI/CD), configure these variables in your platform's Secret Manager / environment settings rather than committing config files.
+
+### Docker Deployment
+
+Build and run the container with runtime secrets supplied via `--env-file` or platform environment variables (never baked into the image):
+
+```bash
+docker build -t briefready .
+docker run --rm -p 3000:3000 --env-file .env -e NODE_ENV=production briefready
 ```
-
-PostgreSQL runtime variables (`SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, `SQL_DB_NAME`, `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD`) are injected automatically by Cloud SQL in AI Studio.
 
 ## Local Development & Test Commands
 

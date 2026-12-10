@@ -1,5 +1,9 @@
 import Groq from 'groq-sdk';
 import {
+  getGroqConfig,
+  isGroqConfigured as isGroqEnvConfigured,
+} from '../config/env.ts';
+import {
   GroqAnalysisResponseSchema,
   type GroqAnalysisResponse,
 } from '../schemas/analysis.ts';
@@ -20,27 +24,30 @@ export class GroqServiceError extends Error {
   }
 }
 
-const DEFAULT_GROQ_MODEL = 'llama-3.3-70b-versatile';
 const REQUEST_TIMEOUT_MS = 35000;
 
-function getGroqClient(): { client: Groq; model: string } {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey || apiKey === 'YOUR_GROQ_API_KEY') {
+export function createGroqClient(timeoutMs = REQUEST_TIMEOUT_MS): {
+  client: Groq;
+  model: string;
+} {
+  let groqConfig;
+  try {
+    groqConfig = getGroqConfig();
+  } catch {
     throw new GroqServiceError(
-      'Groq API key is not configured. Add GROQ_API_KEY in AI Studio Settings → Secrets to run live AI requirement analysis.',
+      'Groq API key is not configured. Set GROQ_API_KEY in .env or your hosting platform secrets to run live AI analysis.',
       503,
       'GROQ_API_KEY_MISSING'
     );
   }
 
-  const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
   const client = new Groq({
-    apiKey,
-    timeout: REQUEST_TIMEOUT_MS,
+    apiKey: groqConfig.apiKey,
+    timeout: timeoutMs,
     maxRetries: 0,
   });
 
-  return { client, model };
+  return { client, model: groqConfig.model };
 }
 
 function extractJsonObject(rawContent: string): unknown {
@@ -69,7 +76,7 @@ function extractJsonObject(rawContent: string): unknown {
 export async function analyzeClientRequestWithGroq(
   originalRequest: string
 ): Promise<GroqAnalysisResponse> {
-  const { client, model } = getGroqClient();
+  const { client, model } = createGroqClient();
 
   let completion;
   try {
@@ -171,6 +178,5 @@ export async function analyzeClientRequestWithGroq(
 }
 
 export function isGroqConfigured(): boolean {
-  const key = process.env.GROQ_API_KEY?.trim();
-  return Boolean(key && key !== 'YOUR_GROQ_API_KEY');
+  return isGroqEnvConfigured();
 }

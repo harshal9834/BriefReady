@@ -1,7 +1,7 @@
 // BriefReady Meeting Companion — Side Panel Controller
 // Security guarantees:
-// - Never stores GROQ_API_KEY in the extension.
-// - Session Bearer token is held in chrome.storage.session (memory-only, cleared on browser exit).
+// - Never stores GROQ_API_KEY or JWT_SECRET in the extension.
+// - Short-lived session Bearer token is held in chrome.storage.session (memory-only, cleared on browser exit).
 // - All dynamic UI elements are built with createElement + textContent (zero innerHTML).
 
 (() => {
@@ -37,6 +37,13 @@
   let projectsCache = [];
   let isCapturing = false;
   let detectedPlatform = 'chrome_extension';
+  let hasReceivedCaption = false;
+
+  // Live line tracking for smooth, duplicate-free real-time textarea updates:
+  // Manual notes or already-committed lines are preserved; active turns update in place by turnId.
+  const turnEntries = new Map(); // turnId -> { turnId, timestamp, speaker, text, isFinal }
+  let manualPrefix = '';
+  let lastRenderedAutoBlock = '';
 
   function setStatus(el, text, tone) {
     el.textContent = text;
@@ -48,7 +55,11 @@
     if (!trimmed) return null;
     try {
       const parsed = new URL(trimmed);
-      if (parsed.protocol !== 'https:' && parsed.hostname !== 'localhost') {
+      if (
+        parsed.protocol !== 'https:' &&
+        parsed.hostname !== 'localhost' &&
+        parsed.hostname !== '127.0.0.1'
+      ) {
         return null;
       }
       return parsed.origin;
@@ -70,34 +81,127 @@
     return 'Manual / Any Call';
   }
 
+  function syncManualPrefixFromUserEdit() {
+    const currentVal = transcriptTextarea.value;
+    if (currentVal === lastRenderedAutoBlock) return;
+
+    if (lastRenderedAutoBlock && currentVal.endsWith(lastRenderedAutoBlock)) {
+      manualPrefix = currentVal
+        .slice(0, currentVal.length - lastRenderedAutoBlock.length)
+        .trimEnd();
+    } else {
+      // User edited directly inside the textarea; preserve their edits as manual prefix
+      // and reset active live block rendering so nothing is overwritten.
+      manualPrefix = currentVal.trimEnd();
+      turnEntries.clear();
+      lastRenderedAutoBlock = '';
+    }
+  }
+
+  function renderCapturedTranscript() {
+    const lines = [];
+    for (const entry of turnEntries.values()) {
+      lines.push(`[${entry.timestamp || '00:00:00'}] ${entry.speaker || 'Participant'}: ${entry.text}`);
+    }
+    const autoBlock = lines.join('\n');
+    lastRenderedAutoBlock = autoBlock;
+
+    const combined = manualPrefix
+      ? autoBlock
+        ? `${manualPrefix}\n${autoBlock}`
+        : manualPrefix
+      : autoBlock;
+
+    const nearBottom =
+      transcriptTextarea.scrollHeight -
+        transcriptTextarea.scrollTop -
+        transcriptTextarea.clientHeight <
+      36;
+
+    transcriptTextarea.value = combined;
+    if (nearBottom) {
+      transcriptTextarea.scrollTop = transcriptTextarea.scrollHeight;
+    }
+    updateWordCount();
+  }
+
+  function setCapturingUi(active, platform, captionsDisabled) {
+    isCapturing = active;
+    if (platform) {
+      detectedPlatform = platform;
+      platformLabel.textContent = formatPlatformName(detectedPlatform);
+    }
+
+    if (active) {
+      toggleCaptureBtn.textContent = 'Stop Capture';
+      toggleCaptureBtn.classList.add('capturing');
+      if (captionsDisabled) {
+        setStatus(
+          captureStatus,
+          `Capture active on ${formatPlatformName(detectedPlatform)} — turn on Closed Captions (CC) in your meeting so text appears.`,
+          'error'
+        );
+      } else if (hasReceivedCaption) {
+        setStatus(
+          captureStatus,
+          `Live captions streaming from ${formatPlatformName(detectedPlatform)}...`,
+          'success'
+        );
+      } else {
+        setStatus(
+          captureStatus,
+          `Listening for live captions on ${formatPlatformName(detectedPlatform)} (waiting for speech with CC enabled)...`
+        );
+      }
+    } else {
+      toggleCaptureBtn.textContent = 'Start Live Captions';
+      toggleCaptureBtn.classList.remove('capturing');
+    }
+  }
+
   async function apiFetch(path, options = {}) {
     const baseUrl = normalizeBaseUrl(serverUrlInput.value);
     const token = (sessionTokenInput.value || '').trim();
     if (!baseUrl) {
-      throw new Error('Enter a valid HTTPS BriefReady Server URL (or http://localhost:3000).');
+      throw new Error(
+        'Enter a valid HTTPS BriefReady Server URL (or http://localhost:3000).'
+      );
     }
     if (!token) {
       throw new Error('Paste your BriefReady Session Bearer Token first.');
     }
 
-    const res = await fetch(`${baseUrl}${path}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-        ...(options.headers || {}),
-      },
-    });
+    let res;
+    try {
+      res = await fetch(`${baseUrl}${path}`, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.headers || {}),
+        },
+      });
+    } catch {
+      throw new Error(
+        `Unable to reach BriefReady backend at ${baseUrl}. Check that the server is running and accessible.`
+      );
+    }
 
     let data = null;
     try {
       data = await res.json();
     } catch {
-      // ignore
+      // ignore non-JSON body
     }
 
     if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(
+          (data && typeof data.error === 'string' && data.error) ||
+            'Authentication failed or session token expired. Generate a fresh 1-hour token in BriefReady.'
+        );
+      }
       const msg =
         (data && typeof data.error === 'string' && data.error) ||
         `BriefReady API returned ${res.status}.`;
@@ -269,6 +373,37 @@
     resultSection.classList.remove('hidden');
   }
 
+  function refreshActiveTabStatus() {
+    chrome.runtime.sendMessage({ type: 'GET_TAB_STATUS' }, (reply) => {
+      if (chrome.runtime.lastError) {
+        platformLabel.textContent = 'Extension Reconnecting';
+        return;
+      }
+      if (reply && reply.ok && reply.platform) {
+        detectedPlatform = reply.platform;
+        platformLabel.textContent = formatPlatformName(detectedPlatform);
+        if (!meetingTitleInput.value && reply.title) {
+          meetingTitleInput.value = String(reply.title).slice(0, 120);
+        }
+        setCapturingUi(
+          Boolean(reply.isCapturing),
+          reply.platform,
+          Boolean(reply.captionsDisabled)
+        );
+      } else {
+        platformLabel.textContent = 'Manual Notes Mode';
+        if (isCapturing) {
+          setCapturingUi(false);
+          setStatus(
+            captureStatus,
+            (reply && reply.error) ||
+              'Switched away from a supported meeting tab. Live capture paused.'
+          );
+        }
+      }
+    });
+  }
+
   // Event listeners
   connectBtn.addEventListener('click', connectAndLoadProjects);
 
@@ -292,9 +427,16 @@
     }
   });
 
-  transcriptTextarea.addEventListener('input', updateWordCount);
+  transcriptTextarea.addEventListener('input', () => {
+    syncManualPrefixFromUserEdit();
+    updateWordCount();
+  });
 
   clearTranscriptBtn.addEventListener('click', () => {
+    manualPrefix = '';
+    lastRenderedAutoBlock = '';
+    turnEntries.clear();
+    hasReceivedCaption = false;
     transcriptTextarea.value = '';
     updateWordCount();
   });
@@ -310,38 +452,36 @@
         return;
       }
 
+      hasReceivedCaption = false;
+      manualPrefix = transcriptTextarea.value.trimEnd();
+      turnEntries.clear();
+      lastRenderedAutoBlock = '';
+
       chrome.runtime.sendMessage(
         { type: 'START_CAPTURE', consentConfirmed: true },
         (reply) => {
-          if (!reply || !reply.ok) {
+          if (chrome.runtime.lastError || !reply || !reply.ok) {
+            setCapturingUi(false);
             setStatus(
               captureStatus,
               (reply && reply.error) ||
-                'Could not attach to captions on this tab. You can still type or paste notes below.',
+                'Could not connect to captions on this tab. Refresh the meeting tab or enter notes manually below.',
               'error'
             );
             return;
           }
-          isCapturing = true;
-          if (reply.platform) {
-            detectedPlatform = reply.platform;
-            platformLabel.textContent = formatPlatformName(detectedPlatform);
-          }
-          toggleCaptureBtn.textContent = 'Stop Live Captions';
-          toggleCaptureBtn.classList.add('capturing');
-          setStatus(
-            captureStatus,
-            `Capturing consented captions on ${formatPlatformName(detectedPlatform)} (keep Closed Captions turned on).`,
-            'success'
-          );
+          setCapturingUi(true, reply.platform, Boolean(reply.captionsDisabled));
         }
       );
     } else {
       chrome.runtime.sendMessage({ type: 'STOP_CAPTURE' }, () => {
-        isCapturing = false;
-        toggleCaptureBtn.textContent = 'Start Live Captions';
-        toggleCaptureBtn.classList.remove('capturing');
-        setStatus(captureStatus, 'Live caption capture paused.');
+        setCapturingUi(false);
+        setStatus(
+          captureStatus,
+          hasReceivedCaption
+            ? 'Live caption capture stopped. Review or send captured captions below.'
+            : 'Live caption capture stopped (no captions were received).'
+        );
       });
     }
   });
@@ -398,6 +538,8 @@
         }),
       });
 
+      console.log('[BriefReady] Backend ingestion successful');
+
       if (data.analyzed) {
         setStatus(
           sendStatus,
@@ -428,17 +570,53 @@
     }
   });
 
-  // Listen for live caption lines pushed by content.js
+  // Listen for relayed caption updates, diagnostics, and tab switches
   chrome.runtime.onMessage.addListener((message) => {
-    if (!message || message.type !== 'CAPTION_LINE' || !message.payload) return;
-    const { speaker, timestamp, text } = message.payload;
-    if (!text) return;
-    const line = `[${timestamp || '00:00:00'}] ${speaker || 'Participant'}: ${text}`;
-    transcriptTextarea.value = transcriptTextarea.value
-      ? `${transcriptTextarea.value}\n${line}`
-      : line;
-    transcriptTextarea.scrollTop = transcriptTextarea.scrollHeight;
-    updateWordCount();
+    if (!message || typeof message.type !== 'string') return;
+
+    if (message.type === 'CAPTION_UPDATE' && message.payload) {
+      const { turnId, platform, speaker, timestamp, text, isFinal } = message.payload;
+      if (!text) return;
+
+      hasReceivedCaption = true;
+      if (platform) {
+        detectedPlatform = platform;
+        platformLabel.textContent = formatPlatformName(detectedPlatform);
+      }
+
+      const key = turnId || `fallback-${timestamp}-${speaker}`;
+      const existing = turnEntries.get(key);
+      turnEntries.set(key, {
+        turnId: key,
+        timestamp: existing?.timestamp || timestamp || '00:00:00',
+        speaker: speaker || existing?.speaker || 'Participant',
+        text,
+        isFinal: Boolean(isFinal),
+      });
+
+      renderCapturedTranscript();
+      if (isCapturing) {
+        setStatus(
+          captureStatus,
+          `Live captions streaming from ${formatPlatformName(detectedPlatform)}...`,
+          'success'
+        );
+      }
+      return;
+    }
+
+    if (message.type === 'CAPTURE_DIAGNOSTIC' && message.payload) {
+      if (isCapturing && !hasReceivedCaption && message.payload.message) {
+        const tone =
+          message.payload.code === 'CAPTIONS_DISABLED' ? 'error' : undefined;
+        setStatus(captureStatus, message.payload.message, tone);
+      }
+      return;
+    }
+
+    if (message.type === 'TAB_CHANGED') {
+      refreshActiveTabStatus();
+    }
   });
 
   // Hydrate saved Server URL, session token, and active tab platform on load
@@ -460,17 +638,7 @@
       // ignore storage errors
     }
 
-    chrome.runtime.sendMessage({ type: 'GET_TAB_STATUS' }, (reply) => {
-      if (reply && reply.ok && reply.platform) {
-        detectedPlatform = reply.platform;
-        platformLabel.textContent = formatPlatformName(detectedPlatform);
-        if (!meetingTitleInput.value && reply.title) {
-          meetingTitleInput.value = String(reply.title).slice(0, 120);
-        }
-      } else {
-        platformLabel.textContent = 'Manual Notes Mode';
-      }
-    });
+    refreshActiveTabStatus();
   }
 
   init();

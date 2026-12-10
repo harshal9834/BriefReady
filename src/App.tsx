@@ -55,9 +55,16 @@ function BriefReadyApp() {
     loading: authLoading,
     signingIn,
     authError,
-    signInWithGoogle,
+    signInWithCredentials,
+    registerWithCredentials,
+    clearAuthError,
     getIdToken,
   } = useAuth();
+
+  const [authTab, setAuthTab] = useState<'signin' | 'register'>('signin');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authDisplayName, setAuthDisplayName] = useState('');
 
   const [mode, setMode] = useState<'landing' | 'workspace'>('landing');
   const [activeView, setActiveView] = useState<WorkspaceView>('analysis');
@@ -616,6 +623,19 @@ function BriefReadyApp() {
 
   // Workspace Auth Gate when unauthenticated
   if (!authLoading && !user) {
+    const handleAuthSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (authTab === 'signin') {
+        await signInWithCredentials(authEmail, authPassword);
+      } else {
+        await registerWithCredentials(
+          authEmail,
+          authPassword,
+          authDisplayName || undefined
+        );
+      }
+    };
+
     return (
       <div className="min-h-screen bg-[#FAF9FC] flex flex-col items-center justify-center px-6 py-12">
         <div className="w-full max-w-md rounded-2xl bg-white border border-[#E6E2EE] p-8 space-y-6 shadow-sm">
@@ -638,13 +658,46 @@ function BriefReadyApp() {
 
           <div className="space-y-2">
             <h1 className="text-2xl font-bold tracking-tight text-[#0F172A]">
-              Sign in to your workspace
+              {authTab === 'signin'
+                ? 'Sign in to your workspace'
+                : 'Create your workspace account'}
             </h1>
             <p className="text-sm text-[#475569] leading-relaxed">
-              Sign in with Google to analyze client requests and meeting
-              transcripts with Groq AI, detect requirement gaps, and persist
-              structured project briefs securely.
+              Analyze client requests and meeting transcripts with Groq AI,
+              detect requirement gaps, and persist structured project briefs
+              securely.
             </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F3F1F7] rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthTab('signin');
+                clearAuthError();
+              }}
+              className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                authTab === 'signin'
+                  ? 'bg-white text-[#4C1D95] shadow-xs'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthTab('register');
+                clearAuthError();
+              }}
+              className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                authTab === 'register'
+                  ? 'bg-white text-[#4C1D95] shadow-xs'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              Create Account
+            </button>
           </div>
 
           {authError && (
@@ -653,21 +706,94 @@ function BriefReadyApp() {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={signInWithGoogle}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
-          >
-            <LogIn className="w-4 h-4" />
-            {signingIn ? 'Opening Google Sign-In...' : 'Continue with Google'}
-          </button>
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            {authTab === 'register' && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="auth-display-name"
+                  className="block text-xs font-medium text-[#475569]"
+                >
+                  Full Name (optional)
+                </label>
+                <input
+                  id="auth-display-name"
+                  type="text"
+                  maxLength={100}
+                  value={authDisplayName}
+                  onChange={(e) => setAuthDisplayName(e.target.value)}
+                  placeholder="Alex Rivera"
+                  className="w-full rounded-xl border border-[#E6E2EE] bg-[#FAF9FC] px-3.5 py-2.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:bg-white focus:border-[#4C1D95] focus:outline-none"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="auth-email"
+                className="block text-xs font-medium text-[#475569]"
+              >
+                Email Address
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="you@company.com"
+                className="w-full rounded-xl border border-[#E6E2EE] bg-[#FAF9FC] px-3.5 py-2.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:bg-white focus:border-[#4C1D95] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="auth-password"
+                className="block text-xs font-medium text-[#475569]"
+              >
+                Password
+              </label>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={authTab === 'register' ? 8 : 1}
+                autoComplete={
+                  authTab === 'signin' ? 'current-password' : 'new-password'
+                }
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                placeholder={
+                  authTab === 'register'
+                    ? 'Minimum 8 characters'
+                    : 'Enter your password'
+                }
+                className="w-full rounded-xl border border-[#E6E2EE] bg-[#FAF9FC] px-3.5 py-2.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:bg-white focus:border-[#4C1D95] focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3 text-sm font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:opacity-60 rounded-xl transition-colors cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              {signingIn
+                ? authTab === 'signin'
+                  ? 'Signing in...'
+                  : 'Creating account...'
+                : authTab === 'signin'
+                  ? 'Sign In'
+                  : 'Create Account'}
+            </button>
+          </form>
 
           <div className="flex items-start gap-2.5 pt-2 border-t border-[#E6E2EE] text-xs text-[#64748B]">
             <ShieldCheck className="w-4 h-4 text-[#4C1D95] shrink-0 mt-0.5" />
             <span>
-              Your client requests, meeting transcripts, and project briefs
-              remain private to your account and persist in PostgreSQL.
+              Authenticated with signed JWT sessions. Your client requests,
+              meeting transcripts, and project briefs remain private to your
+              account in PostgreSQL.
             </span>
           </div>
         </div>

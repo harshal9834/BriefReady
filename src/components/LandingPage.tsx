@@ -25,19 +25,12 @@ const CLARIFICATION_IMG =
 const STUDIO_IMG = '/src/assets/images/studio_workspace_editorial_1796616918749.jpg';
 
 export function LandingPage({ onEnterWorkspace }: LandingPageProps) {
-  const { user, signInWithGoogle, signingIn } = useAuth();
+  const { user, signingIn } = useAuth();
   const [previewTab, setPreviewTab] = useState<PreviewTab>('confirmed');
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
 
-  const handleLoginClick = async () => {
-    if (user) {
-      onEnterWorkspace(false);
-      return;
-    }
-    const signedIn = await signInWithGoogle();
-    if (signedIn) {
-      onEnterWorkspace(false);
-    }
+  const handleLoginClick = () => {
+    onEnterWorkspace(false);
   };
 
   const handleStartClick = () => {

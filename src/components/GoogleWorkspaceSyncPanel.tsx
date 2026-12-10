@@ -111,6 +111,7 @@ export function GoogleWorkspaceSyncPanel({
   const {
     workspaceAccessToken,
     connectingWorkspace,
+    authError,
     connectGoogleWorkspace,
     clearWorkspaceToken,
   } = useAuth();
@@ -367,6 +368,12 @@ export function GoogleWorkspaceSyncPanel({
             </p>
           </div>
         </div>
+
+        {authError && (
+          <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] p-3 text-xs text-[#991B1B]">
+            {authError}
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-3 border-t border-[#E6E2EE]">
           <div className="flex items-center gap-2 text-xs text-[#64748B]">

@@ -3,15 +3,16 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import { getServerConfig, validateStartupEnv } from './src/config/env.ts';
 import { apiRouter } from './src/routes/api.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
+  validateStartupEnv();
+  const { port: PORT, isProduction: isProd } = getServerConfig();
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
-  const isProd = process.env.NODE_ENV === 'production';
 
   // Enforce strict JSON body size limit and basic security headers
   app.disable('x-powered-by');

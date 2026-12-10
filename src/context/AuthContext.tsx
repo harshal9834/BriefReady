@@ -1,35 +1,105 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import {
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  auth,
-  createWorkspaceAuthProvider,
-  googleAuthProvider,
-} from '../lib/firebase.ts';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
+
+export interface AuthUser {
+  uid: string;
+  email: string;
+  displayName: string | null;
+}
 
 interface AuthContextValue {
-  user: User | null;
+  user: AuthUser | null;
   loading: boolean;
   signingIn: boolean;
   connectingWorkspace: boolean;
   authError: string | null;
   workspaceAccessToken: string | null;
-  signInWithGoogle: () => Promise<User | null>;
+  signInWithCredentials: (
+    email: string,
+    password: string
+  ) => Promise<AuthUser | null>;
+  registerWithCredentials: (
+    email: string,
+    password: string,
+    displayName?: string
+  ) => Promise<AuthUser | null>;
+  clearAuthError: () => void;
   connectGoogleWorkspace: () => Promise<string | null>;
   clearWorkspaceToken: () => void;
   signOutUser: () => Promise<void>;
   getIdToken: () => Promise<string>;
+  getShortLivedToken: () => Promise<string>;
 }
+
+const TOKEN_STORAGE_KEY = 'briefready_jwt_token';
+const GOOGLE_WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/meetings.space.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+].join(' ');
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function readStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+async function loadGoogleIdentityScript(): Promise<void> {
+  if (
+    typeof window !== 'undefined' &&
+    (window as unknown as { google?: { accounts?: { oauth2?: unknown } } }).google
+      ?.accounts?.oauth2
+  ) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[data-gis-client="true"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener(
+        'error',
+        () => reject(new Error('Failed to load Google Identity Services.')),
+        { once: true }
+      );
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.dataset.gisClient = 'true';
+    script.onload = () => resolve();
+    script.onerror = () =>
+      reject(new Error('Failed to load Google Identity Services.'));
+    document.head.appendChild(script);
+  });
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
   const [loading, setLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
   const [connectingWorkspace, setConnectingWorkspace] = useState(false);
@@ -40,68 +110,180 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      if (!firebaseUser) {
-        setWorkspaceAccessToken(null);
-      }
+    let active = true;
+    const initialToken = readStoredToken();
+    if (!initialToken) {
       setLoading(false);
-    });
-    return () => unsubscribe();
+      return;
+    }
+
+    fetch('/api/auth/me', {
+      headers: { Authorization: `Bearer ${initialToken}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error('Session expired');
+        }
+        return (await res.json()) as { user: AuthUser };
+      })
+      .then((data) => {
+        if (!active) return;
+        setToken(initialToken);
+        setUser(data.user);
+      })
+      .catch(() => {
+        if (!active) return;
+        saveStoredToken(null);
+        setToken(null);
+        setUser(null);
+        setWorkspaceAccessToken(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const signInWithGoogle = useCallback(async (): Promise<User | null> => {
-    setSigningIn(true);
+  const signInWithCredentials = useCallback(
+    async (email: string, password: string): Promise<AuthUser | null> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          user?: AuthUser;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.user) {
+          setAuthError(data.error || 'Invalid email or password.');
+          return null;
+        }
+        saveStoredToken(data.token);
+        setToken(data.token);
+        setUser(data.user);
+        return data.user;
+      } catch {
+        setAuthError('Unable to reach the server. Please try again.');
+        return null;
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    []
+  );
+
+  const registerWithCredentials = useCallback(
+    async (
+      email: string,
+      password: string,
+      displayName?: string
+    ): Promise<AuthUser | null> => {
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password, displayName }),
+        });
+        const data = (await res.json()) as {
+          token?: string;
+          user?: AuthUser;
+          error?: string;
+        };
+        if (!res.ok || !data.token || !data.user) {
+          setAuthError(data.error || 'Unable to create your account.');
+          return null;
+        }
+        saveStoredToken(data.token);
+        setToken(data.token);
+        setUser(data.user);
+        return data.user;
+      } catch {
+        setAuthError('Unable to reach the server. Please try again.');
+        return null;
+      } finally {
+        setSigningIn(false);
+      }
+    },
+    []
+  );
+
+  const clearAuthError = useCallback(() => {
     setAuthError(null);
-    try {
-      const result = await signInWithPopup(auth, googleAuthProvider);
-      setUser(result.user);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        setWorkspaceAccessToken(credential.accessToken);
-      }
-      return result.user;
-    } catch (error: unknown) {
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: string }).code)
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError(null);
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError('Sign-in popup was blocked by your browser. Please allow popups and try again.');
-      } else {
-        setAuthError('Unable to sign in with Google right now. Please try again.');
-      }
-      return null;
-    } finally {
-      setSigningIn(false);
-    }
   }, []);
 
   const connectGoogleWorkspace = useCallback(async (): Promise<string | null> => {
+    const clientId = (
+      import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined
+    )?.trim();
+    if (!clientId) {
+      setAuthError(
+        'Google Meet & Drive OAuth requires VITE_GOOGLE_CLIENT_ID in .env.local.'
+      );
+      return null;
+    }
+
     setConnectingWorkspace(true);
     setAuthError(null);
     try {
-      const provider = createWorkspaceAuthProvider();
-      const result = await signInWithPopup(auth, provider);
-      setUser(result.user);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      const accessToken = credential?.accessToken ?? null;
+      await loadGoogleIdentityScript();
+      const accessToken = await new Promise<string | null>((resolve, reject) => {
+        const googleObj = (
+          window as unknown as {
+            google?: {
+              accounts?: {
+                oauth2?: {
+                  initTokenClient: (config: {
+                    client_id: string;
+                    scope: string;
+                    callback: (resp: {
+                      access_token?: string;
+                      error?: string;
+                    }) => void;
+                    error_callback?: (err: { type?: string }) => void;
+                  }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
+                };
+              };
+            };
+          }
+        ).google;
+
+        const initTokenClient = googleObj?.accounts?.oauth2?.initTokenClient;
+        if (!initTokenClient) {
+          reject(new Error('Google OAuth client unavailable.'));
+          return;
+        }
+
+        const tokenClient = initTokenClient({
+          client_id: clientId,
+          scope: GOOGLE_WORKSPACE_SCOPES,
+          callback: (resp) => {
+            if (resp.error || !resp.access_token) {
+              reject(new Error(resp.error || 'Authorization cancelled.'));
+              return;
+            }
+            resolve(resp.access_token);
+          },
+          error_callback: (err) => {
+            reject(new Error(err.type || 'Google OAuth popup blocked or closed.'));
+          },
+        });
+        tokenClient.requestAccessToken({ prompt: 'consent select_account' });
+      });
+
       setWorkspaceAccessToken(accessToken);
       return accessToken;
-    } catch (error: unknown) {
-      const code =
-        typeof error === 'object' && error !== null && 'code' in error
-          ? String((error as { code?: string }).code)
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError(null);
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError('Google Workspace popup was blocked by your browser. Allow popups and try again.');
-      } else {
-        setAuthError('Unable to authorize Google Meet & Drive access. Please try again.');
-      }
+    } catch {
+      setAuthError('Unable to authorize Google Meet & Drive access right now.');
       return null;
     } finally {
       setConnectingWorkspace(false);
@@ -113,18 +295,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
+    saveStoredToken(null);
+    setToken(null);
     setWorkspaceAccessToken(null);
-    await signOut(auth);
     setUser(null);
   }, []);
 
   const getIdToken = useCallback(async (): Promise<string> => {
-    const current = auth.currentUser;
-    if (!current) {
-      throw new Error('Please sign in with Google to access your workspace.');
+    const activeToken = token ?? readStoredToken();
+    if (!activeToken) {
+      throw new Error('Please sign in to access your workspace.');
     }
-    return current.getIdToken();
-  }, []);
+    return activeToken;
+  }, [token]);
+
+  const getShortLivedToken = useCallback(async (): Promise<string> => {
+    const activeToken = await getIdToken();
+    const res = await fetch('/api/auth/token', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (!res.ok) {
+      throw new Error('Unable to generate short-lived session token.');
+    }
+    const data = (await res.json()) as { token?: string };
+    if (!data.token) {
+      throw new Error('Server did not return a session token.');
+    }
+    return data.token;
+  }, [getIdToken]);
 
   return (
     <AuthContext.Provider
@@ -135,11 +334,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         connectingWorkspace,
         authError,
         workspaceAccessToken,
-        signInWithGoogle,
+        signInWithCredentials,
+        registerWithCredentials,
+        clearAuthError,
         connectGoogleWorkspace,
         clearWorkspaceToken,
         signOutUser,
         getIdToken,
+        getShortLivedToken,
       }}
     >
       {children}

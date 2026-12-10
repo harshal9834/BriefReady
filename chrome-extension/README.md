@@ -27,5 +27,5 @@ Connect your Google Meet, Zoom Web, or Microsoft Teams Web client calls directly
 ## Security & Privacy Notes
 
 - `GROQ_API_KEY` is never stored in or sent to the Chrome extension; all AI calls execute strictly on the BriefReady backend.
-- Your Firebase session Bearer token is stored in `chrome.storage.session` (cleared when Chrome exits or when you click **Clear Token**).
+- Your signed JWT session Bearer token is stored in `chrome.storage.session` (cleared when Chrome exits or when you click **Clear Token**).
 - Backend CORS restricts cross-origin API access exclusively to verified `chrome-extension://<32-char-id>` origins using Bearer tokens (no wildcard `*`, no cookies).
