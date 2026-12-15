@@ -87,6 +87,17 @@ test('MeetingUploadMetadataSchema enforces explicit participant consent and vali
     assert.equal(valid.data.projectId, 42);
     assert.equal(valid.data.consentConfirmed, true);
   }
+
+  const standaloneOmitted = MeetingUploadMetadataSchema.safeParse({
+    projectName: 'Storefront',
+    meetingTitle: 'Standalone Kickoff',
+    meetingDate: '2026-12-15',
+    consentConfirmed: 'true',
+  });
+  assert.equal(standaloneOmitted.success, true);
+  if (standaloneOmitted.success) {
+    assert.equal(standaloneOmitted.data.projectId, null);
+  }
 });
 
 test('verifyAndNormalizeMeetingAnalysis keeps verified quotes, downgrades fabricated confirmed quotes, and nulls unavailable speakers', () => {
@@ -206,6 +217,59 @@ test('verifyAndNormalizeMeetingAnalysis keeps verified quotes, downgrades fabric
   assert.equal(verified.readinessStatus, 'critical_decisions_pending');
 });
 
+test('verifyAndNormalizeMeetingAnalysis deduplicates repeated action items and meeting requirements', () => {
+  const parsedGroq = GroqMeetingAnalysisResponseSchema.parse({
+    meeting_summary: 'Discussed filters and follow-up.',
+    confirmed_requirements: [
+      {
+        title: 'Mobile-Friendly Design',
+        description: 'Responsive layout.',
+        evidence_quote: 'mobile-friendly responsive design',
+        category: 'Design',
+      },
+      {
+        title: '  mobile-friendly   design ',
+        description: 'Duplicate entry returned by model.',
+        evidence_quote: 'mobile-friendly responsive design',
+        category: 'Design',
+      },
+    ],
+    discussed_not_finalized: [],
+    missing_requirements: [],
+    unclear_requirements: [],
+    conflicting_requirements: [],
+    action_items: [
+      {
+        task: 'Send revised milestone breakdown',
+        owner: 'Alex',
+        deadline: 'Wednesday',
+        evidence_quote: null,
+        speaker: null,
+        timestamp: null,
+      },
+      {
+        task: 'send   revised milestone breakdown',
+        owner: 'Alex',
+        deadline: 'Wednesday',
+        evidence_quote: null,
+        speaker: null,
+        timestamp: null,
+      },
+    ],
+    requirement_dependencies: [],
+    requirement_gaps: [],
+    clarification_questions: [],
+    readiness_assessment: {
+      status: 'ready_for_planning',
+      reason: 'All items aligned.',
+    },
+  });
+
+  const verified = verifyAndNormalizeMeetingAnalysis(SAMPLE_TRANSCRIPT, parsedGroq);
+  assert.equal(verified.requirements.length, 1);
+  assert.equal(verified.actionItems.length, 1);
+});
+
 test('MeetingIngestSchema validates Chrome extension and Google Meet payloads and enforces consent', () => {
   const withoutConsent = MeetingIngestSchema.safeParse({
     projectName: 'Storefront',
@@ -262,6 +326,7 @@ test('chrome-extension/manifest.json is valid Manifest V3 with Side Panel and sc
   assert.equal(manifest.side_panel?.default_path, 'sidepanel.html');
   assert.equal(manifest.background?.service_worker, 'background.js');
   assert.ok(manifest.host_permissions.includes('https://meet.google.com/*'));
-  assert.ok(manifest.host_permissions.includes('https://app.zoom.us/*'));
+  assert.ok(manifest.host_permissions.includes('https://*.zoom.us/*'));
   assert.ok(manifest.host_permissions.includes('https://teams.microsoft.com/*'));
+  assert.ok(manifest.host_permissions.includes('https://*.onrender.com/*'));
 });

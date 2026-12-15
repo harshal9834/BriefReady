@@ -11,6 +11,7 @@ import {
   ListChecks,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { BriefReadyLogo } from './BriefReadyLogo.tsx';
 
 interface LandingPageProps {
   onEnterWorkspace: (startFresh?: boolean) => void;
@@ -47,15 +48,13 @@ export function LandingPage({ onEnterWorkspace }: LandingPageProps) {
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 bg-[#FAF9FC]/90 backdrop-blur-md border-b border-[#E6E2EE]">
         <div className="max-w-[1200px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
+          {/* Zone 1: Official BriefReady Brand Logo */}
           <a
             href="#home"
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0"
+            className="flex items-center whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4C1D95] rounded-lg"
+            aria-label="BriefReady Home"
           >
-            <span className="w-7 h-7 rounded-lg bg-[#4C1D95] text-white flex items-center justify-center text-xs font-bold">
-              B
-            </span>
-            BriefReady
+            <BriefReadyLogo variant="full" size="md" />
           </a>
 
           {/* Zone 2: 4 Clean Single-Line Nav Links */}
@@ -593,11 +592,8 @@ export function LandingPage({ onEnterWorkspace }: LandingPageProps) {
       {/* Quiet Footer */}
       <footer className="border-t border-[#E6E2EE] bg-white">
         <div className="max-w-[1200px] mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-[#64748B]">
-          <div className="flex items-center gap-2 font-semibold text-[#0F172A]">
-            <span className="w-5 h-5 rounded bg-[#4C1D95] text-white flex items-center justify-center text-[11px] font-bold">
-              B
-            </span>
-            BriefReady
+          <div className="flex items-center">
+            <BriefReadyLogo variant="full" size="sm" />
           </div>
           <div className="flex items-center gap-6">
             <a href="#features" className="hover:text-[#0F172A] transition-colors">

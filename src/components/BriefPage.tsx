@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Save,
   Copy,
@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Loader2,
+  History,
 } from 'lucide-react';
 import type {
   ProjectBriefRecord,
@@ -38,6 +39,7 @@ export function BriefPage({
 }: BriefPageProps) {
   const [draft, setDraft] = useState<ProjectBriefRecord | null>(null);
   const [dirty, setDirty] = useState(false);
+  const lastProjectIdRef = useRef<number | null>(null);
 
   // Quick add states
   const [newObjective, setNewObjective] = useState('');
@@ -51,6 +53,11 @@ export function BriefPage({
   const [newNfrDesc, setNewNfrDesc] = useState('');
 
   useEffect(() => {
+    const switchedProject = lastProjectIdRef.current !== (project?.id ?? null);
+    if (!switchedProject && dirty) {
+      return;
+    }
+    lastProjectIdRef.current = project?.id ?? null;
     if (project?.brief) {
       setDraft(structuredClone(project.brief));
       setDirty(false);
@@ -58,7 +65,7 @@ export function BriefPage({
       setDraft(null);
       setDirty(false);
     }
-  }, [project?.id, project?.brief?.updatedAt]);
+  }, [project?.id, project?.brief?.updatedAt, dirty]);
 
   if (!project || !draft) {
     return (
@@ -915,6 +922,31 @@ export function BriefPage({
             </ol>
           )}
         </section>
+
+        {/* Approved Meeting Updates Audit History */}
+        {project.updateHistory && project.updateHistory.length > 0 && (
+          <section className="space-y-3 pt-2 border-t border-[#E6E2EE]">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-[#4C1D95]" />
+              <h2 className="text-lg font-semibold text-[#0F172A]">
+                Approved Meeting Update History
+              </h2>
+            </div>
+            <div className="divide-y divide-[#E6E2EE] border border-[#E6E2EE] rounded-xl">
+              {project.updateHistory.map((h) => (
+                <div
+                  key={h.id}
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                >
+                  <span className="text-[#334155] font-medium">{h.summary}</span>
+                  <span className="font-mono text-[#64748B] tabular-nums shrink-0">
+                    {new Date(h.appliedAt).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </article>
     </div>
   );

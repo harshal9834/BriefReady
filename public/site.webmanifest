@@ -1,0 +1,27 @@
+{
+  "name": "BriefReady",
+  "short_name": "BriefReady",
+  "description": "Turn unclear client conversations into structured, evidence-backed, build-ready project briefs.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9FC",
+  "theme_color": "#4C1D95",
+  "icons": [
+    {
+      "src": "/assets/briefready-icon.png",
+      "sizes": "231x231",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    }
+  ]
+}

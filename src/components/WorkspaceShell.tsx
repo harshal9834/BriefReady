@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Home,
   AudioLines,
+  BookOpen,
 } from 'lucide-react';
 import type {
   ProjectDetailRecord,
@@ -19,8 +20,14 @@ import type {
   ReadinessStatus,
 } from '../types/briefready.ts';
 import { useAuth } from '../context/AuthContext.tsx';
+import { BriefReadyLogo } from './BriefReadyLogo.tsx';
 
-export type WorkspaceView = 'analysis' | 'brief' | 'clarifications' | 'meetings';
+export type WorkspaceView =
+  | 'analysis'
+  | 'brief'
+  | 'clarifications'
+  | 'meetings'
+  | 'knowledge';
 
 interface WorkspaceShellProps {
   activeView: WorkspaceView;
@@ -50,6 +57,7 @@ const NAV_ITEMS: Array<{
   { id: 'brief', label: 'Project Brief', icon: FileText },
   { id: 'clarifications', label: 'Clarifications', icon: MessageSquareMore },
   { id: 'meetings', label: 'Meeting Intelligence', icon: AudioLines },
+  { id: 'knowledge', label: 'Project Knowledge', icon: BookOpen },
 ];
 
 export function WorkspaceShell({
@@ -77,12 +85,10 @@ export function WorkspaceShell({
         <button
           type="button"
           onClick={onGoHome}
-          className="flex items-center gap-2.5 text-base font-bold tracking-tight text-[#0F172A] whitespace-nowrap cursor-pointer"
+          aria-label="BriefReady Home"
+          className="flex items-center cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4C1D95]"
         >
-          <span className="w-7 h-7 rounded-lg bg-[#4C1D95] text-white flex items-center justify-center text-xs font-bold">
-            B
-          </span>
-          BriefReady
+          <BriefReadyLogo variant="full" size="md" />
         </button>
         <button
           type="button"
@@ -279,6 +285,14 @@ export function WorkspaceShell({
               className="lg:hidden p-2 rounded-lg text-[#475569] hover:bg-[#F3F1F7]"
             >
               <Menu className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={onGoHome}
+              aria-label="BriefReady Home"
+              className="lg:hidden flex items-center shrink-0 cursor-pointer"
+            >
+              <BriefReadyLogo variant="icon" size="sm" />
             </button>
             <div className="flex items-center gap-2 text-xs sm:text-sm text-[#64748B] truncate">
               <button

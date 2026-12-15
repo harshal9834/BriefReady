@@ -187,9 +187,51 @@ export const UpdateClarificationSchema = z.object({
     .optional(),
 });
 
+export const RequirementStatusEnum = z.enum([
+  'confirmed',
+  'unclear',
+  'missing',
+  'conflicting',
+  'duplicate',
+  'proposed',
+  'rejected',
+  'approved',
+]);
+
 export const UpdateRequirementSchema = z.object({
   title: z.string().trim().min(1).max(240).optional(),
   description: z.string().trim().min(1).max(2000).optional(),
-  status: z.enum(['confirmed', 'unclear', 'missing']).optional(),
+  status: RequirementStatusEnum.optional(),
   category: z.string().trim().min(1).max(100).optional(),
+  changeReason: z.string().trim().max(500).optional(),
+});
+
+export const CreateRequirementSchema = z.object({
+  title: z.string().trim().min(1, 'Requirement title is required.').max(240),
+  description: z
+    .string()
+    .trim()
+    .min(1, 'Requirement description is required.')
+    .max(2000),
+  status: RequirementStatusEnum.default('unclear'),
+  category: z.string().trim().min(1).max(100).default('Functional'),
+  sourceQuote: z.string().trim().max(1000).nullable().optional(),
+  reason: z.string().trim().max(1000).nullable().optional(),
+  whatNeedsClarification: z.string().trim().max(1000).nullable().optional(),
+  clarificationQuestion: z.string().trim().max(1000).nullable().optional(),
+  sourceType: z
+    .enum([
+      'client_message',
+      'meeting_transcript',
+      'uploaded_document',
+      'manual',
+      'ai_suggestion',
+    ])
+    .optional(),
+  sourceAuthor: z.string().trim().max(120).nullable().optional(),
+  sourceLocation: z.string().trim().max(120).nullable().optional(),
+});
+
+export const RequirementFilterQuerySchema = z.object({
+  status: RequirementStatusEnum.optional(),
 });

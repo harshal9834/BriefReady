@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
@@ -12,25 +12,140 @@ import {
   FileText,
   Sparkles,
   Plus,
+  Edit3,
+  Trash2,
+  Save,
+  X,
 } from 'lucide-react';
 import type {
   AnalysisStageId,
+  ConflictResolutionStatus,
   ProjectDetailRecord,
+  ProjectIntelligenceSnapshot,
   RequirementRecord,
   RequirementStatus,
+  RequirementVersionRecord,
 } from '../types/briefready.ts';
+import type { ProjectMeetingGapItem } from '../lib/apiClient.ts';
 import { ReadinessBanner } from './ReadinessBanner.tsx';
+import { RequirementIntelligenceDashboard } from '../features/requirement-intelligence/RequirementIntelligenceDashboard.tsx';
+import { RequirementIntelExtras } from '../features/requirement-intelligence/RequirementIntelExtras.tsx';
+import { ConflictsAndDuplicatesPanel } from '../features/requirement-intelligence/ConflictsAndDuplicatesPanel.tsx';
+import { DependencyGraphPanel } from '../features/requirement-intelligence/DependencyGraphPanel.tsx';
+import { ScopeChangePanel } from '../features/requirement-intelligence/ScopeChangePanel.tsx';
+
+type IntelWorkspaceSection =
+  | 'requirements'
+  | 'conflicts_duplicates'
+  | 'dependencies'
+  | 'scope_changes';
 
 interface AnalysisPageProps {
   project: ProjectDetailRecord | null;
+  projectGaps?: ProjectMeetingGapItem[];
+  intelligence?: ProjectIntelligenceSnapshot | null;
+  loadingIntelligence?: boolean;
+  analyzingIntelligence?: boolean;
+  intelligenceError?: string | null;
+  intelligenceLastCached?: boolean;
   analyzing: boolean;
   activeStage: AnalysisStageId | null;
   completedStages: AnalysisStageId[];
   errorMessage: string | null;
   groqConfigured: boolean | null;
+  activeTab: RequirementStatus;
+  selectedCategory: string;
+  onChangeTab: (tab: RequirementStatus) => void;
+  onChangeCategory: (category: string) => void;
   onRunAnalysis: (originalRequest: string, projectTitle?: string) => Promise<void>;
+  onCreateManualProject: (input: {
+    title: string;
+    originalRequest: string;
+  }) => Promise<void>;
+  onUpdateProjectMeta: (
+    projectId: number,
+    updates: { title?: string; summary?: string }
+  ) => Promise<void>;
+  onCreateRequirement: (
+    projectId: number,
+    payload: {
+      title: string;
+      description: string;
+      status: RequirementStatus;
+      category: string;
+    }
+  ) => Promise<void>;
+  onUpdateRequirement: (
+    projectId: number,
+    requirementId: number,
+    updates: {
+      title?: string;
+      description?: string;
+      status?: RequirementStatus;
+      category?: string;
+    }
+  ) => Promise<void>;
+  onDeleteRequirement: (projectId: number, requirementId: number) => Promise<void>;
+  onRunDeepIntelligence?: (projectId: number, force?: boolean) => Promise<void>;
+  onRequirementDecision?: (
+    projectId: number,
+    requirementId: number,
+    action: 'approve' | 'reject' | 'propose' | 'reset_review',
+    reason?: string
+  ) => Promise<void>;
+  onGenerateCriteria?: (
+    projectId: number,
+    requirementId: number,
+    force?: boolean
+  ) => Promise<void>;
+  onUpdateCriterion?: (
+    projectId: number,
+    criterionId: number,
+    updates: {
+      criterionText?: string;
+      approvalStatus?: 'ai_suggested' | 'approved' | 'rejected';
+    }
+  ) => Promise<void>;
+  onLoadRequirementHistory?: (
+    projectId: number,
+    requirementId: number
+  ) => Promise<RequirementVersionRecord[]>;
+  onResolveConflict?: (
+    projectId: number,
+    conflictId: number,
+    payload: {
+      resolutionStatus: Exclude<ConflictResolutionStatus, 'open'>;
+      resolutionNote?: string;
+    }
+  ) => Promise<void>;
+  onResolveDuplicate?: (
+    projectId: number,
+    duplicateId: number,
+    payload: { action: 'merge' | 'retain_separate' | 'reject' }
+  ) => Promise<void>;
+  onUpdateDependencyApproval?: (
+    projectId: number,
+    dependencyId: number,
+    approvalStatus: 'ai_suggested' | 'approved' | 'rejected'
+  ) => Promise<void>;
+  onAnalyzeScopeChange?: (
+    projectId: number,
+    requestText: string,
+    force?: boolean
+  ) => Promise<void>;
+  onDecideScopeChange?: (
+    projectId: number,
+    reportId: number,
+    payload: {
+      decision: 'approve' | 'reject';
+      reviewNote?: string;
+      addApprovedRequirement?: boolean;
+    }
+  ) => Promise<void>;
   onStartNewInput: () => void;
-  onNavigateView: (view: 'analysis' | 'brief' | 'clarifications') => void;
+  onNavigateView: (
+    view: 'analysis' | 'brief' | 'clarifications' | 'meetings' | 'knowledge'
+  ) => void;
 }
 
 const PIPELINE_STAGES: Array<{ id: AnalysisStageId; label: string }> = [
@@ -93,36 +208,111 @@ function renderHighlightedOriginal(originalText: string, highlightQuote: string 
 
 export function AnalysisPage({
   project,
+  projectGaps = [],
+  intelligence = null,
+  loadingIntelligence = false,
+  analyzingIntelligence = false,
+  intelligenceError = null,
+  intelligenceLastCached = false,
   analyzing,
   activeStage,
   completedStages,
   errorMessage,
   groqConfigured,
+  activeTab,
+  selectedCategory,
+  onChangeTab,
+  onChangeCategory,
   onRunAnalysis,
+  onCreateManualProject,
+  onUpdateProjectMeta,
+  onCreateRequirement,
+  onUpdateRequirement,
+  onDeleteRequirement,
+  onRunDeepIntelligence,
+  onRequirementDecision,
+  onGenerateCriteria,
+  onUpdateCriterion,
+  onLoadRequirementHistory,
+  onResolveConflict,
+  onResolveDuplicate,
+  onUpdateDependencyApproval,
+  onAnalyzeScopeChange,
+  onDecideScopeChange,
   onStartNewInput,
   onNavigateView,
 }: AnalysisPageProps) {
+  const [intelSection, setIntelSection] =
+    useState<IntelWorkspaceSection>('requirements');
   const [draftRequest, setDraftRequest] = useState('');
   const [draftTitle, setDraftTitle] = useState('');
-  const [activeTab, setActiveTab] = useState<RequirementStatus>('confirmed');
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [savingManualProject, setSavingManualProject] = useState(false);
   const [showOriginalDrawer, setShowOriginalDrawer] = useState(false);
   const [highlightedQuote, setHighlightedQuote] = useState<string | null>(null);
 
-  const grouped = useMemo(() => {
+  // Project metadata editing state
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [metaTitleDraft, setMetaTitleDraft] = useState('');
+  const [metaSummaryDraft, setMetaSummaryDraft] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  // Requirement CRUD state
+  const [showAddReq, setShowAddReq] = useState(false);
+  const [newReqTitle, setNewReqTitle] = useState('');
+  const [newReqDesc, setNewReqDesc] = useState('');
+  const [newReqStatus, setNewReqStatus] = useState<RequirementStatus>('confirmed');
+  const [newReqCategory, setNewReqCategory] = useState('Functional');
+  const [creatingReq, setCreatingReq] = useState(false);
+
+  const [editingReqId, setEditingReqId] = useState<number | null>(null);
+  const [editReqTitle, setEditReqTitle] = useState('');
+  const [editReqDesc, setEditReqDesc] = useState('');
+  const [editReqStatus, setEditReqStatus] = useState<RequirementStatus>('confirmed');
+  const [editReqCategory, setEditReqCategory] = useState('Functional');
+  const [busyReqId, setBusyReqId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setEditingMeta(false);
+    setEditingReqId(null);
+    setShowAddReq(false);
+    setHighlightedQuote(null);
+    setIntelSection('requirements');
+  }, [project?.id]);
+
+  const grouped = useMemo<Record<RequirementStatus, RequirementRecord[]>>(() => {
     const reqs = project?.requirements ?? [];
     return {
       confirmed: reqs.filter((r) => r.status === 'confirmed'),
+      approved: reqs.filter((r) => r.status === 'approved'),
       unclear: reqs.filter((r) => r.status === 'unclear'),
       missing: reqs.filter((r) => r.status === 'missing'),
+      conflicting: reqs.filter((r) => r.status === 'conflicting'),
+      proposed: reqs.filter((r) => r.status === 'proposed'),
+      duplicate: reqs.filter((r) => r.status === 'duplicate'),
+      rejected: reqs.filter((r) => r.status === 'rejected'),
     };
   }, [project]);
 
   const categoriesForTab = useMemo(() => {
     const items = grouped[activeTab] ?? [];
-    const unique = Array.from(new Set(items.map((i) => i.category).filter(Boolean)));
+    const unique = Array.from(
+      new Set(items.map((i) => i.category).filter((c): c is string => Boolean(c)))
+    );
     return ['All', ...unique];
   }, [grouped, activeTab]);
+
+  const criteriaByReqId = useMemo(() => {
+    const map = new Map<
+      number,
+      NonNullable<ProjectIntelligenceSnapshot['acceptanceCriteria']>
+    >();
+    for (const c of intelligence?.acceptanceCriteria ?? []) {
+      const list = map.get(c.requirementId) ?? [];
+      list.push(c);
+      map.set(c.requirementId, list);
+    }
+    return map;
+  }, [intelligence]);
 
   const filteredItems: RequirementRecord[] = useMemo(() => {
     const items = grouped[activeTab] ?? [];
@@ -131,15 +321,31 @@ export function AnalysisPage({
   }, [grouped, activeTab, selectedCategory]);
 
   const handleTabChange = (nextTab: RequirementStatus) => {
-    setActiveTab(nextTab);
-    setSelectedCategory('All');
+    onChangeTab(nextTab);
     setHighlightedQuote(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draftRequest.trim() || analyzing) return;
+    if (!draftRequest.trim() || analyzing || savingManualProject) return;
     await onRunAnalysis(draftRequest.trim(), draftTitle.trim() || undefined);
+  };
+
+  const handleSaveManual = async () => {
+    if (draftRequest.trim().length < 10 || analyzing || savingManualProject) return;
+    setSavingManualProject(true);
+    try {
+      const derivedTitle =
+        draftTitle.trim() ||
+        draftRequest.trim().split('\n')[0].slice(0, 80) ||
+        'Untitled Project';
+      await onCreateManualProject({
+        title: derivedTitle,
+        originalRequest: draftRequest.trim(),
+      });
+    } finally {
+      setSavingManualProject(false);
+    }
   };
 
   // Loading Stage Interface (strictly driven by real backend SSE stage events)
@@ -308,14 +514,24 @@ export function AnalysisPage({
               ))}
             </div>
 
-            <button
-              type="submit"
-              disabled={draftRequest.trim().length < 10}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:bg-[#94A3B8] disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4" />
-              Analyze Requirements
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={draftRequest.trim().length < 10 || savingManualProject}
+                onClick={handleSaveManual}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#334155] bg-white border border-[#E6E2EE] hover:bg-[#F3F1F7] disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {savingManualProject ? 'Saving...' : 'Save Without AI'}
+              </button>
+              <button
+                type="submit"
+                disabled={draftRequest.trim().length < 10 || savingManualProject}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:bg-[#94A3B8] disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" />
+                Analyze Requirements
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -327,7 +543,7 @@ export function AnalysisPage({
     <div className="max-w-[1160px] mx-auto py-6 px-4 sm:px-6 space-y-6">
       {/* Header & Summary */}
       <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-        <div className="space-y-1.5 max-w-3xl">
+        <div className="space-y-1.5 max-w-3xl flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
             <span>Requirement Analysis</span>
             <span aria-hidden="true">·</span>
@@ -339,12 +555,79 @@ export function AnalysisPage({
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{grouped.missing.length} Missing</span>
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#0F172A]">
-            {project.title}
-          </h1>
-          <p className="text-sm text-[#475569] leading-relaxed">
-            {project.summary}
-          </p>
+          {editingMeta ? (
+            <div className="space-y-2.5 pt-1">
+              <input
+                type="text"
+                maxLength={160}
+                value={metaTitleDraft}
+                onChange={(e) => setMetaTitleDraft(e.target.value)}
+                aria-label="Project title"
+                className="w-full rounded-lg border border-[#4C1D95] bg-white px-3 py-1.5 text-lg font-bold text-[#0F172A] focus:outline-none"
+              />
+              <textarea
+                rows={2}
+                maxLength={4000}
+                value={metaSummaryDraft}
+                onChange={(e) => setMetaSummaryDraft(e.target.value)}
+                aria-label="Project summary"
+                className="w-full rounded-lg border border-[#E6E2EE] bg-white px-3 py-2 text-sm text-[#475569] focus:border-[#4C1D95] focus:outline-none"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingMeta || !metaTitleDraft.trim()}
+                  onClick={async () => {
+                    setSavingMeta(true);
+                    try {
+                      await onUpdateProjectMeta(project.id, {
+                        title: metaTitleDraft.trim(),
+                        summary: metaSummaryDraft.trim() || undefined,
+                      });
+                      setEditingMeta(false);
+                    } finally {
+                      setSavingMeta(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingMeta ? 'Saving...' : 'Save Details'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingMeta(false)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <h1 className="text-2xl font-bold tracking-tight text-[#0F172A]">
+                  {project.title}
+                </h1>
+                <button
+                  type="button"
+                  title="Edit project title and summary"
+                  onClick={() => {
+                    setMetaTitleDraft(project.title);
+                    setMetaSummaryDraft(project.summary);
+                    setEditingMeta(true);
+                  }}
+                  className="p-1.5 text-[#64748B] hover:text-[#4C1D95] rounded-lg hover:bg-[#F3F1F7] transition-colors cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-sm text-[#475569] leading-relaxed">
+                {project.summary}
+              </p>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -393,6 +676,65 @@ export function AnalysisPage({
         onGoToClarifications={() => onNavigateView('clarifications')}
       />
 
+      {/* Phase 3 Requirement Intelligence Dashboard */}
+      {onRunDeepIntelligence && (
+        <RequirementIntelligenceDashboard
+          intelligence={intelligence}
+          loading={loadingIntelligence}
+          analyzing={analyzingIntelligence}
+          errorMessage={intelligenceError}
+          lastRunCached={intelligenceLastCached}
+          onRunDeepIntelligence={(force) =>
+            onRunDeepIntelligence(project.id, force)
+          }
+          onOpenConflictsTab={() => setIntelSection('conflicts_duplicates')}
+          onOpenDependenciesTab={() => setIntelSection('dependencies')}
+          onOpenScopeChangeTab={() => setIntelSection('scope_changes')}
+        />
+      )}
+
+      {/* Workspace Section Navigation */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#E6E2EE] pb-3">
+        {(
+          [
+            {
+              id: 'requirements',
+              label: `Requirements (${project.requirements.length})`,
+            },
+            {
+              id: 'conflicts_duplicates',
+              label: `Conflicts & Duplicates (${
+                (intelligence?.conflicts.length ?? 0) +
+                (intelligence?.duplicates.length ?? 0)
+              })`,
+            },
+            {
+              id: 'dependencies',
+              label: `Dependencies (${intelligence?.dependencies.length ?? 0})`,
+            },
+            {
+              id: 'scope_changes',
+              label: `Scope Change Analyzer (${
+                intelligence?.scopeChanges.length ?? 0
+              })`,
+            },
+          ] as Array<{ id: IntelWorkspaceSection; label: string }>
+        ).map((sec) => (
+          <button
+            key={sec.id}
+            type="button"
+            onClick={() => setIntelSection(sec.id)}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+              intelSection === sec.id
+                ? 'bg-[#4C1D95] text-white border-[#4C1D95]'
+                : 'bg-white text-[#475569] border-[#E6E2EE] hover:bg-[#F3F1F7] hover:text-[#0F172A]'
+            }`}
+          >
+            {sec.label}
+          </button>
+        ))}
+      </div>
+
       {/* Collapsible Original Request Comparison Panel */}
       <AnimatePresence>
         {showOriginalDrawer && (
@@ -426,80 +768,185 @@ export function AnalysisPage({
       </AnimatePresence>
 
       {/* Main Requirements Section: Tabs + Independent Category Filter */}
+      {intelSection === 'requirements' && (
       <div className="rounded-2xl bg-white border border-[#E6E2EE] overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E6E2EE] flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           {/* Status Tabs */}
           <div
             role="tablist"
             aria-label="Requirement classification tabs"
-            className="inline-flex items-center gap-1 p-1 bg-[#F3F1F7] rounded-lg self-start"
+            className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F1F7] rounded-lg self-start"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'confirmed'}
-              onClick={() => handleTabChange('confirmed')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                activeTab === 'confirmed'
-                  ? 'bg-white text-[#15803D] shadow-sm'
-                  : 'text-[#475569] hover:text-[#0F172A]'
-              }`}
-            >
-              Confirmed ({grouped.confirmed.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'unclear'}
-              onClick={() => handleTabChange('unclear')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                activeTab === 'unclear'
-                  ? 'bg-white text-[#B45309] shadow-sm'
-                  : 'text-[#475569] hover:text-[#0F172A]'
-              }`}
-            >
-              Unclear ({grouped.unclear.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'missing'}
-              onClick={() => handleTabChange('missing')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                activeTab === 'missing'
-                  ? 'bg-white text-[#B91C1C] shadow-sm'
-                  : 'text-[#475569] hover:text-[#0F172A]'
-              }`}
-            >
-              Missing ({grouped.missing.length})
-            </button>
+            {(
+              [
+                { id: 'confirmed', label: 'Confirmed', activeClass: 'text-[#15803D]' },
+                { id: 'approved', label: 'Approved', activeClass: 'text-[#15803D]' },
+                { id: 'unclear', label: 'Unclear', activeClass: 'text-[#B45309]' },
+                { id: 'missing', label: 'Missing', activeClass: 'text-[#B91C1C]' },
+                { id: 'conflicting', label: 'Conflicting', activeClass: 'text-[#B91C1C]' },
+                { id: 'proposed', label: 'Proposed', activeClass: 'text-[#4C1D95]' },
+                { id: 'duplicate', label: 'Duplicate', activeClass: 'text-[#B45309]' },
+                { id: 'rejected', label: 'Rejected', activeClass: 'text-[#64748B]' },
+              ] as Array<{
+                id: RequirementStatus;
+                label: string;
+                activeClass: string;
+              }>
+            )
+              .filter(
+                (tab) =>
+                  tab.id === 'confirmed' ||
+                  tab.id === 'unclear' ||
+                  tab.id === 'missing' ||
+                  grouped[tab.id].length > 0 ||
+                  activeTab === tab.id
+              )
+              .map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  onClick={() => handleTabChange(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    activeTab === tab.id
+                      ? `bg-white ${tab.activeClass} shadow-sm`
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {tab.label} ({grouped[tab.id].length})
+                </button>
+              ))}
           </div>
 
-          {/* Independent Category Filter */}
-          {categoriesForTab.length > 2 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
-              <span className="text-xs text-[#64748B] whitespace-nowrap shrink-0">
-                Category:
-              </span>
-              <div className="flex items-center gap-1">
-                {categoriesForTab.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      selectedCategory === cat
-                        ? 'bg-[#EDE9FE] text-[#4C1D95]'
-                        : 'text-[#475569] hover:bg-[#F3F1F7] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Independent Category Filter */}
+            {categoriesForTab.length > 2 && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
+                <span className="text-xs text-[#64748B] whitespace-nowrap shrink-0">
+                  Category:
+                </span>
+                <div className="flex items-center gap-1">
+                  {categoriesForTab.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => onChangeCategory(cat)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedCategory === cat
+                          ? 'bg-[#EDE9FE] text-[#4C1D95]'
+                          : 'text-[#475569] hover:bg-[#F3F1F7] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setNewReqStatus(activeTab);
+                setShowAddReq((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-[#4C1D95] bg-[#EDE9FE] hover:bg-[#DDD6FE] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Requirement
+            </button>
+          </div>
         </div>
+
+        {/* Inline Add Requirement Form */}
+        {showAddReq && (
+          <div className="px-5 py-4 bg-[#FAF9FC] border-b border-[#E6E2EE] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#0F172A]">
+                Add Project Requirement
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAddReq(false)}
+                className="text-xs text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input
+                type="text"
+                maxLength={240}
+                value={newReqTitle}
+                onChange={(e) => setNewReqTitle(e.target.value)}
+                placeholder="Requirement title..."
+                className="sm:col-span-6 rounded-lg border border-[#E6E2EE] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+              />
+              <select
+                value={newReqStatus}
+                onChange={(e) =>
+                  setNewReqStatus(e.target.value as RequirementStatus)
+                }
+                className="sm:col-span-3 rounded-lg border border-[#E6E2EE] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+              >
+                <option value="confirmed">Confirmed</option>
+                <option value="approved">Approved</option>
+                <option value="proposed">Proposed</option>
+                <option value="unclear">Unclear</option>
+                <option value="missing">Missing</option>
+                <option value="conflicting">Conflicting</option>
+                <option value="duplicate">Duplicate</option>
+                <option value="rejected">Rejected</option>
+              </select>
+              <input
+                type="text"
+                maxLength={100}
+                value={newReqCategory}
+                onChange={(e) => setNewReqCategory(e.target.value)}
+                placeholder="Category (e.g. Functional)"
+                className="sm:col-span-3 rounded-lg border border-[#E6E2EE] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+              />
+            </div>
+            <textarea
+              rows={2}
+              maxLength={2000}
+              value={newReqDesc}
+              onChange={(e) => setNewReqDesc(e.target.value)}
+              placeholder="Plain factual requirement description..."
+              className="w-full rounded-lg border border-[#E6E2EE] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={
+                  creatingReq || !newReqTitle.trim() || !newReqDesc.trim()
+                }
+                onClick={async () => {
+                  setCreatingReq(true);
+                  try {
+                    await onCreateRequirement(project.id, {
+                      title: newReqTitle.trim(),
+                      description: newReqDesc.trim(),
+                      status: newReqStatus,
+                      category: newReqCategory.trim() || 'General',
+                    });
+                    setNewReqTitle('');
+                    setNewReqDesc('');
+                    setShowAddReq(false);
+                    onChangeTab(newReqStatus);
+                  } finally {
+                    setCreatingReq(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {creatingReq ? 'Adding...' : 'Save Requirement'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Requirement Rows */}
         <div className="divide-y divide-[#E6E2EE]">
@@ -551,22 +998,164 @@ export function AnalysisPage({
                           Missing · Not stated in original request
                         </span>
                       )}
+                      {item.status === 'approved' && (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#15803D]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Approved Scope
+                        </span>
+                      )}
+                      {item.status === 'conflicting' && (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#B91C1C]">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Conflicting
+                        </span>
+                      )}
+                      {item.status === 'proposed' && (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#4C1D95]">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Proposed Scope Addition
+                        </span>
+                      )}
+                      {item.status === 'duplicate' && (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#B45309]">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Duplicate Candidate
+                        </span>
+                      )}
+                      {item.status === 'rejected' && (
+                        <span className="inline-flex items-center gap-1 font-medium text-[#64748B]">
+                          <X className="w-3.5 h-3.5" />
+                          Rejected
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  {item.sourceQuote && (
+                  <div className="flex items-center gap-2 shrink-0 self-start">
+                    {item.sourceQuote && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowOriginalDrawer(true);
+                          setHighlightedQuote(item.sourceQuote);
+                        }}
+                        className="text-xs font-medium text-[#4C1D95] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
+                      >
+                        Trace in original text
+                      </button>
+                    )}
                     <button
                       type="button"
+                      disabled={busyReqId === item.id}
                       onClick={() => {
-                        setShowOriginalDrawer(true);
-                        setHighlightedQuote(item.sourceQuote);
+                        setEditingReqId(item.id);
+                        setEditReqTitle(item.title);
+                        setEditReqDesc(item.description);
+                        setEditReqStatus(item.status);
+                        setEditReqCategory(item.category);
                       }}
-                      className="text-xs font-medium text-[#4C1D95] hover:underline underline-offset-4 whitespace-nowrap shrink-0 self-start cursor-pointer"
+                      title="Edit requirement"
+                      className="p-1.5 text-[#64748B] hover:text-[#0F172A] border border-[#E6E2EE] rounded-lg cursor-pointer"
                     >
-                      Trace in original text
+                      <Edit3 className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      disabled={busyReqId === item.id}
+                      onClick={async () => {
+                        setBusyReqId(item.id);
+                        try {
+                          await onDeleteRequirement(project.id, item.id);
+                        } finally {
+                          setBusyReqId(null);
+                        }
+                      }}
+                      title="Delete requirement"
+                      className="p-1.5 text-[#94A3B8] hover:text-[#B91C1C] border border-[#E6E2EE] rounded-lg cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
+
+                {editingReqId === item.id && (
+                  <div className="rounded-xl bg-[#FAF9FC] border border-[#E6E2EE] p-4 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        type="text"
+                        maxLength={240}
+                        value={editReqTitle}
+                        onChange={(e) => setEditReqTitle(e.target.value)}
+                        className="sm:col-span-6 rounded-lg border border-[#E6E2EE] bg-white px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+                      />
+                      <select
+                        value={editReqStatus}
+                        onChange={(e) =>
+                          setEditReqStatus(e.target.value as RequirementStatus)
+                        }
+                        className="sm:col-span-3 rounded-lg border border-[#E6E2EE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+                      >
+                        <option value="confirmed">Confirmed</option>
+                        <option value="approved">Approved</option>
+                        <option value="proposed">Proposed</option>
+                        <option value="unclear">Unclear</option>
+                        <option value="missing">Missing</option>
+                        <option value="conflicting">Conflicting</option>
+                        <option value="duplicate">Duplicate</option>
+                        <option value="rejected">Rejected</option>
+                      </select>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={editReqCategory}
+                        onChange={(e) => setEditReqCategory(e.target.value)}
+                        className="sm:col-span-3 rounded-lg border border-[#E6E2EE] bg-white px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#4C1D95] focus:outline-none"
+                      />
+                    </div>
+                    <textarea
+                      rows={2}
+                      maxLength={2000}
+                      value={editReqDesc}
+                      onChange={(e) => setEditReqDesc(e.target.value)}
+                      className="w-full rounded-lg border border-[#E6E2EE] bg-white px-3 py-2 text-xs text-[#334155] focus:border-[#4C1D95] focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingReqId(null)}
+                        className="px-3 py-1 text-xs text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          busyReqId === item.id ||
+                          !editReqTitle.trim() ||
+                          !editReqDesc.trim()
+                        }
+                        onClick={async () => {
+                          setBusyReqId(item.id);
+                          try {
+                            await onUpdateRequirement(project.id, item.id, {
+                              title: editReqTitle.trim(),
+                              description: editReqDesc.trim(),
+                              status: editReqStatus,
+                              category: editReqCategory.trim() || 'General',
+                            });
+                            setEditingReqId(null);
+                          } finally {
+                            setBusyReqId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:opacity-50 rounded-lg cursor-pointer"
+                      >
+                        <Save className="w-3 h-3" />
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Confirmed details */}
                 {item.status === 'confirmed' && (
@@ -642,11 +1231,110 @@ export function AnalysisPage({
                     )}
                   </div>
                 )}
+
+                {/* Other Phase 3 statuses (approved / proposed / conflicting / duplicate / rejected) */}
+                {(item.status === 'approved' ||
+                  item.status === 'proposed' ||
+                  item.status === 'conflicting' ||
+                  item.status === 'duplicate' ||
+                  item.status === 'rejected') && (
+                  <div className="space-y-2 text-sm">
+                    <p className="text-[#334155] leading-relaxed">
+                      {item.description}
+                    </p>
+                    {item.reason && (
+                      <p className="text-xs text-[#475569]">
+                        <span className="font-semibold text-[#0F172A]">Notes: </span>
+                        {item.reason}
+                      </p>
+                    )}
+                    {item.sourceQuote && (
+                      <div className="rounded-lg bg-[#FAF9FC] border border-[#E6E2EE] px-3.5 py-2.5 text-xs text-[#334155]">
+                        <span className="font-semibold">Source evidence: </span>
+                        <span className="font-mono">&ldquo;{item.sourceQuote}&rdquo;</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {onRequirementDecision &&
+                  onGenerateCriteria &&
+                  onUpdateCriterion &&
+                  onLoadRequirementHistory && (
+                    <RequirementIntelExtras
+                      requirement={item}
+                      criteria={criteriaByReqId.get(item.id) ?? []}
+                      busy={busyReqId === item.id}
+                      onDecision={(reqId, action, reason) =>
+                        onRequirementDecision(project.id, reqId, action, reason)
+                      }
+                      onGenerateCriteria={(reqId, force) =>
+                        onGenerateCriteria(project.id, reqId, force)
+                      }
+                      onUpdateCriterion={(critId, updates) =>
+                        onUpdateCriterion(project.id, critId, updates)
+                      }
+                      onLoadHistory={(reqId) =>
+                        onLoadRequirementHistory(project.id, reqId)
+                      }
+                    />
+                  )}
               </motion.div>
             ))
           )}
         </div>
       </div>
+      )}
+
+      {intelSection === 'conflicts_duplicates' && (
+        <ConflictsAndDuplicatesPanel
+          requirements={project.requirements}
+          conflicts={intelligence?.conflicts ?? []}
+          duplicates={intelligence?.duplicates ?? []}
+          onResolveConflict={async (conflictId, payload) => {
+            if (onResolveConflict) {
+              await onResolveConflict(project.id, conflictId, payload);
+            }
+          }}
+          onResolveDuplicate={async (duplicateId, payload) => {
+            if (onResolveDuplicate) {
+              await onResolveDuplicate(project.id, duplicateId, payload);
+            }
+          }}
+        />
+      )}
+
+      {intelSection === 'dependencies' && (
+        <DependencyGraphPanel
+          requirements={project.requirements}
+          dependencies={intelligence?.dependencies ?? []}
+          onUpdateDependencyApproval={async (dependencyId, approvalStatus) => {
+            if (onUpdateDependencyApproval) {
+              await onUpdateDependencyApproval(
+                project.id,
+                dependencyId,
+                approvalStatus
+              );
+            }
+          }}
+        />
+      )}
+
+      {intelSection === 'scope_changes' && (
+        <ScopeChangePanel
+          reports={intelligence?.scopeChanges ?? []}
+          onAnalyzeScopeChange={async (requestText, force) => {
+            if (onAnalyzeScopeChange) {
+              await onAnalyzeScopeChange(project.id, requestText, force);
+            }
+          }}
+          onDecideScopeChange={async (reportId, payload) => {
+            if (onDecideScopeChange) {
+              await onDecideScopeChange(project.id, reportId, payload);
+            }
+          }}
+        />
+      )}
 
       {/* Feature 2: Requirement Dependency Detection */}
       {project.dependencies.length > 0 && (
@@ -676,6 +1364,45 @@ export function AnalysisPage({
                 </div>
                 <p className="text-sm text-[#475569] leading-relaxed">
                   {dep.reason}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {/* Linked Meeting Requirement Gaps */}
+      {projectGaps.length > 0 && (
+        <section className="rounded-2xl bg-white border border-[#E6E2EE] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E6E2EE] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#0F172A]">
+                Meeting Requirement Gaps ({projectGaps.length})
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Gaps detected across meetings linked to this project.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateView('meetings')}
+              className="text-xs font-semibold text-[#4C1D95] hover:underline cursor-pointer self-start sm:self-auto"
+            >
+              Manage in Meeting Intelligence →
+            </button>
+          </div>
+          <div className="divide-y divide-[#E6E2EE]">
+            {projectGaps.slice(0, 8).map((gap) => (
+              <div key={gap.id} className="p-4 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[#0F172A]">
+                    {gap.title}
+                  </span>
+                  <span className="text-xs text-[#64748B] capitalize">
+                    {gap.severity} · {gap.status} · {gap.meetingTitle}
+                  </span>
+                </div>
+                <p className="text-xs text-[#475569] leading-relaxed">
+                  {gap.description}
                 </p>
               </div>
             ))}

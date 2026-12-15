@@ -328,3 +328,53 @@ body {
 .hidden {
   display: none !important;
 }
+
+.sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.sync-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+
+.sync-badge.badge-active {
+  background: var(--lavender);
+  color: var(--purple);
+}
+
+.sync-badge.badge-success {
+  background: #dcfce7;
+  color: var(--green);
+}
+
+.sync-badge.badge-warn {
+  background: #fef3c7;
+  color: var(--amber);
+}
+
+.sync-badge.badge-error {
+  background: #fee2e2;
+  color: var(--red);
+}

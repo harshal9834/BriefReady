@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Upload,
   FileText,
@@ -8,15 +8,13 @@ import {
   Calendar,
   FolderGit2,
   X,
-  Video,
   Puzzle,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { fetchMeetingProviders } from '../lib/meetingsApi.ts';
+import type { MeetingSourceProviderSpec } from '../services/meetingProviders.ts';
 import type { ProjectSummaryRecord } from '../types/briefready.ts';
-import type {
-  IngestMeetingPayload,
-  MeetingSourceType,
-} from '../types/meetings.ts';
-import { GoogleWorkspaceSyncPanel } from './GoogleWorkspaceSyncPanel.tsx';
+import type { MeetingSourceType } from '../types/meetings.ts';
 import { ChromeExtensionPanel } from './ChromeExtensionPanel.tsx';
 
 interface MeetingUploadFormProps {
@@ -34,7 +32,6 @@ interface MeetingUploadFormProps {
     consentConfirmed: boolean;
     sourceType?: MeetingSourceType;
   }) => Promise<void>;
-  onIngestTextAndAnalyze: (payload: IngestMeetingPayload) => Promise<void>;
   onNotify: (message: string, tone: 'success' | 'error' | 'info') => void;
   onCancel?: () => void;
 }
@@ -51,19 +48,16 @@ const SAMPLE_ECOMMERCE_TRANSCRIPT = `[00:00:12] Priya (Client): Thanks for jumpi
 
 const INGESTION_SOURCES = [
   {
-    name: 'Google Meet & Drive OAuth',
+    name: 'Transcript Upload (TXT, DOCX, PDF)',
     status: 'Active',
-    detail: 'Official read-only OAuth sync for Meet transcripts and Drive Docs',
+    detail:
+      'Upload post-meeting transcripts in TXT, DOCX, or PDF format for evidence-backed requirement extraction and gap detection.',
   },
   {
-    name: 'BriefReady Chrome Extension',
+    name: 'BriefReady Chrome Extension (Side Panel)',
     status: 'Active',
-    detail: 'Side Panel for Meet, Zoom Web, and Teams Web with consent gate',
-  },
-  {
-    name: 'Zoom & Teams Cloud APIs',
-    status: 'Planned',
-    detail: 'Direct cloud recording transcript sync (use Chrome Extension today)',
+    detail:
+      'Load unpacked in Chrome to capture consented live captions from Google Meet, Zoom Web, or Teams Web with offline buffering and sync.',
   },
 ];
 
@@ -80,16 +74,33 @@ export function MeetingUploadForm({
   uploading,
   errorMessage,
   onSubmitUpload,
-  onIngestTextAndAnalyze,
   onNotify,
   onCancel,
 }: MeetingUploadFormProps) {
+  const { getIdToken } = useAuth();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const initialProject = projects.find((p) => p.id === defaultProjectId) ?? null;
 
-  const [intakeTab, setIntakeTab] = useState<'upload' | 'google' | 'extension'>(
-    'upload'
+  const [providers, setProviders] = useState<MeetingSourceProviderSpec[] | null>(
+    null
   );
+
+  useEffect(() => {
+    let active = true;
+    getIdToken()
+      .then((token) => fetchMeetingProviders(token))
+      .then((items) => {
+        if (active && items.length > 0) setProviders(items);
+      })
+      .catch(() => {
+        // Fallback to static overview list if providers endpoint unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, [getIdToken]);
+
+  const [intakeTab, setIntakeTab] = useState<'upload' | 'extension'>('upload');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
@@ -234,11 +245,11 @@ export function MeetingUploadForm({
         </div>
       )}
 
-      {/* 3-Tab Meeting Ingestion Mode Switcher */}
+      {/* 2-Tab Meeting Ingestion Mode Switcher */}
       <div
         role="tablist"
         aria-label="Meeting transcript ingestion sources"
-        className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F1F7] rounded-xl w-fit"
+        className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F1F7] rounded-xl w-fit max-w-full"
       >
         <button
           type="button"
@@ -257,20 +268,6 @@ export function MeetingUploadForm({
         <button
           type="button"
           role="tab"
-          aria-selected={intakeTab === 'google'}
-          onClick={() => setIntakeTab('google')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-            intakeTab === 'google'
-              ? 'bg-white text-[#4C1D95] shadow-xs'
-              : 'text-[#475569] hover:text-[#0F172A]'
-          }`}
-        >
-          <Video className="w-3.5 h-3.5" />
-          Google Meet &amp; Drive
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={intakeTab === 'extension'}
           onClick={() => setIntakeTab('extension')}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
@@ -283,16 +280,6 @@ export function MeetingUploadForm({
           Chrome Extension
         </button>
       </div>
-
-      {intakeTab === 'google' && (
-        <GoogleWorkspaceSyncPanel
-          projects={projects}
-          defaultProjectId={defaultProjectId}
-          busy={uploading}
-          onImportTextAndAnalyze={onIngestTextAndAnalyze}
-          onImportFileAndAnalyze={onSubmitUpload}
-        />
-      )}
 
       {intakeTab === 'extension' && (
         <ChromeExtensionPanel onNotify={onNotify} />
@@ -393,19 +380,19 @@ export function MeetingUploadForm({
 
         {/* Project Link & Meeting Details */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-1.5 md:col-span-2">
+          <div className="space-y-1.5 md:col-span-2 min-w-0">
             <label
               htmlFor="meeting-project-select"
               className="flex items-center gap-1.5 text-xs font-medium text-[#475569]"
             >
-              <FolderGit2 className="w-3.5 h-3.5 text-[#4C1D95]" />
+              <FolderGit2 className="w-3.5 h-3.5 text-[#4C1D95] shrink-0" />
               Compare Against Existing BriefReady Project (Optional)
             </label>
             <select
               id="meeting-project-select"
               value={selectedProjectId}
               onChange={(e) => handleProjectChange(e.target.value)}
-              className="w-full rounded-lg border border-[#E6E2EE] bg-[#FAF9FC] px-3.5 py-2.5 text-sm text-[#0F172A] focus:bg-white focus:border-[#4C1D95] focus:outline-none"
+              className="w-full max-w-full min-w-0 rounded-lg border border-[#E6E2EE] bg-[#FAF9FC] px-3.5 py-2.5 text-sm text-[#0F172A] focus:bg-white focus:border-[#4C1D95] focus:outline-none truncate"
             >
               <option value="">
                 Standalone meeting analysis (no existing project linked)
@@ -500,7 +487,7 @@ export function MeetingUploadForm({
           </span>
         </label>
 
-        <div className="flex items-center justify-between gap-4 pt-2 border-t border-[#E6E2EE]">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-2 border-t border-[#E6E2EE]">
           <div className="flex items-center gap-2 text-xs text-[#64748B]">
             <ShieldCheck className="w-4 h-4 text-[#4C1D95] shrink-0" />
             <span>Processed privately in memory and stored under your account</span>
@@ -508,7 +495,7 @@ export function MeetingUploadForm({
           <button
             type="submit"
             disabled={uploading || !selectedFile || !consentConfirmed}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:bg-[#94A3B8] disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#4C1D95] hover:bg-[#3B0764] disabled:bg-[#94A3B8] disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
           >
             <Sparkles className="w-4 h-4" />
             {uploading ? 'Uploading...' : 'Analyze Meeting Transcript'}
@@ -524,11 +511,18 @@ export function MeetingUploadForm({
             Connected Transcript Ingestion Sources
           </h2>
           <span className="text-xs text-[#64748B]">
-            File Upload, Google Meet &amp; Drive OAuth, and Chrome Extension active
+            Manual Transcript Upload and Chrome Extension active
           </span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
-          {INGESTION_SOURCES.map((item) => (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+          {(providers
+            ? providers.map((p) => ({
+                name: p.name,
+                status: p.availability === 'active' ? 'Active' : 'Planned',
+                detail: p.description,
+              }))
+            : INGESTION_SOURCES
+          ).map((item) => (
             <div
               key={item.name}
               className="rounded-xl bg-[#FAF9FC] border border-[#E6E2EE] p-3.5 space-y-1"

@@ -11,6 +11,7 @@ import {
   REQUIREMENT_ANALYSIS_SYSTEM_PROMPT,
   buildRequirementAnalysisUserPrompt,
 } from '../prompts/requirementAnalysis.ts';
+import { logger } from '../lib/logger.ts';
 
 export class GroqServiceError extends Error {
   public readonly statusCode: number;
@@ -73,108 +74,140 @@ function extractJsonObject(rawContent: string): unknown {
   }
 }
 
+export type GroqClientLike = {
+  chat: {
+    completions: {
+      create: Groq['chat']['completions']['create'];
+    };
+  };
+};
+
 export async function analyzeClientRequestWithGroq(
-  originalRequest: string
+  originalRequest: string,
+  groqOverride?: { client: GroqClientLike; model: string }
 ): Promise<GroqAnalysisResponse> {
-  const { client, model } = createGroqClient();
+  const { client, model } = groqOverride ?? createGroqClient();
+  const basePrompt = buildRequirementAnalysisUserPrompt(originalRequest);
 
-  let completion;
-  try {
-    completion = await client.chat.completions.create({
-      model,
-      temperature: 0.1,
-      max_tokens: 4096,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: REQUIREMENT_ANALYSIS_SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: buildRequirementAnalysisUserPrompt(originalRequest),
-        },
-      ],
-    });
-  } catch (err: unknown) {
-    const status =
-      typeof err === 'object' && err !== null && 'status' in err
-        ? Number((err as { status?: number }).status)
-        : undefined;
-    const message =
-      err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  let lastError: GroqServiceError | null = null;
 
-    if (status === 401 || status === 403 || message.includes('api key') || message.includes('unauthorized')) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let completion;
+    try {
+      completion = await client.chat.completions.create({
+        model,
+        temperature: 0.1,
+        max_tokens: 4096,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: REQUIREMENT_ANALYSIS_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content:
+              attempt === 1
+                ? basePrompt
+                : `${basePrompt}\n\nIMPORTANT: Your previous output could not be parsed or failed schema validation. Return ONLY strictly valid JSON matching the exact schema.`,
+          },
+        ],
+      });
+    } catch (err: unknown) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : undefined;
+      const message =
+        err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+
+      if (status === 401 || status === 403 || message.includes('api key') || message.includes('unauthorized')) {
+        throw new GroqServiceError(
+          'Your Groq API key was rejected. Please verify GROQ_API_KEY in Settings → Secrets.',
+          401,
+          'GROQ_AUTH_FAILED'
+        );
+      }
+
+      if (status === 429 || message.includes('rate limit')) {
+        throw new GroqServiceError(
+          'Groq API rate limit reached. Please wait a few moments before running another analysis.',
+          429,
+          'GROQ_RATE_LIMITED'
+        );
+      }
+
+      if (message.includes('timeout') || message.includes('timed out') || message.includes('abort')) {
+        throw new GroqServiceError(
+          'The Groq AI analysis timed out before completing. Please try again with a slightly shorter request.',
+          504,
+          'GROQ_TIMEOUT'
+        );
+      }
+
+      if (status === 404 || message.includes('model')) {
+        throw new GroqServiceError(
+          'The configured Groq model is unavailable. Check GROQ_MODEL in your environment configuration.',
+          502,
+          'GROQ_MODEL_ERROR'
+        );
+      }
+
       throw new GroqServiceError(
-        'Your Groq API key was rejected. Please verify GROQ_API_KEY in Settings → Secrets.',
-        401,
-        'GROQ_AUTH_FAILED'
-      );
-    }
-
-    if (status === 429 || message.includes('rate limit')) {
-      throw new GroqServiceError(
-        'Groq API rate limit reached. Please wait a few moments before running another analysis.',
-        429,
-        'GROQ_RATE_LIMITED'
-      );
-    }
-
-    if (message.includes('timeout') || message.includes('timed out') || message.includes('abort')) {
-      throw new GroqServiceError(
-        'The Groq AI analysis timed out before completing. Please try again with a slightly shorter request.',
-        504,
-        'GROQ_TIMEOUT'
-      );
-    }
-
-    if (status === 404 || message.includes('model')) {
-      throw new GroqServiceError(
-        'The configured Groq model is unavailable. Check GROQ_MODEL in your environment configuration.',
+        'Unable to reach the Groq AI service right now. Check your network connection and try again.',
         502,
-        'GROQ_MODEL_ERROR'
+        'GROQ_NETWORK_ERROR'
       );
     }
 
-    throw new GroqServiceError(
-      'Unable to reach the Groq AI service right now. Check your network connection and try again.',
-      502,
-      'GROQ_NETWORK_ERROR'
-    );
+    const content = completion.choices?.[0]?.message?.content;
+    if (!content || !content.trim()) {
+      lastError = new GroqServiceError(
+        'Groq returned an empty analysis response. Please try again.',
+        502,
+        'GROQ_EMPTY_RESPONSE'
+      );
+      continue;
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = extractJsonObject(content);
+    } catch (err) {
+      lastError =
+        err instanceof GroqServiceError
+          ? err
+          : new GroqServiceError(
+              'Groq returned malformed JSON that could not be parsed. Please retry.',
+              502,
+              'INVALID_JSON_RESPONSE'
+            );
+      continue;
+    }
+
+    const validated = GroqAnalysisResponseSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      logger.warn('Groq analysis response failed schema validation', {
+        attempt,
+        issueCount: validated.error.issues.length,
+        firstIssue: validated.error.issues[0]?.message,
+      });
+      lastError = new GroqServiceError(
+        'The AI response was incomplete and did not match the required brief schema. Please retry.',
+        502,
+        'SCHEMA_VALIDATION_FAILED'
+      );
+      continue;
+    }
+
+    return validated.data;
   }
 
-  const content = completion.choices?.[0]?.message?.content;
-  if (!content || !content.trim()) {
-    throw new GroqServiceError(
-      'Groq returned an empty analysis response. Please try again.',
+  throw (
+    lastError ??
+    new GroqServiceError(
+      'Unable to obtain a valid structured analysis from Groq. Please try again.',
       502,
-      'GROQ_EMPTY_RESPONSE'
-    );
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = extractJsonObject(content);
-  } catch (err) {
-    if (err instanceof GroqServiceError) throw err;
-    throw new GroqServiceError(
-      'Groq returned malformed JSON that could not be parsed. Please retry.',
-      502,
-      'INVALID_JSON_RESPONSE'
-    );
-  }
-
-  const validated = GroqAnalysisResponseSchema.safeParse(parsedJson);
-  if (!validated.success) {
-    console.error(
-      'Groq response failed schema validation:',
-      validated.error.issues.slice(0, 5)
-    );
-    throw new GroqServiceError(
-      'The AI response was incomplete and did not match the required brief schema. Please retry.',
-      502,
-      'SCHEMA_VALIDATION_FAILED'
-    );
-  }
-
-  return validated.data;
+      'GROQ_UNKNOWN_ERROR'
+    )
+  );
 }
 
 export function isGroqConfigured(): boolean {

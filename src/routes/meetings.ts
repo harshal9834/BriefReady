@@ -1,12 +1,20 @@
 import { Router, type Response } from 'express';
 import multer from 'multer';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { createRateLimiter } from '../middleware/security.ts';
 import {
   ApplyMeetingUpdatesSchema,
+  GapIdParamSchema,
+  MeetingAnalyzeOptionsSchema,
+  MeetingCaptionBatchSchema,
+  MeetingCaptionsQuerySchema,
+  MeetingCompleteSchema,
   MeetingIdParamSchema,
   MeetingIngestSchema,
+  MeetingSessionCreateSchema,
   MeetingUploadMetadataSchema,
   QuestionIdParamSchema,
+  UpdateMeetingGapSchema,
   UpdateMeetingQuestionSchema,
 } from '../schemas/meetings.ts';
 import {
@@ -22,18 +30,39 @@ import { GroqServiceError } from '../services/groqService.ts';
 import { MEETING_SOURCE_PROVIDERS } from '../services/meetingProviders.ts';
 import { getProjectDetail } from '../db/projectsRepo.ts';
 import {
+  appendMeetingCaptionsBatch,
   applyApprovedMeetingUpdatesToProject,
+  completeLiveMeetingSession,
   createMeetingWithTranscript,
+  createOrGetLiveMeetingSession,
   deleteMeetingQuestion,
   deleteMeetingRecord,
   getMeetingDetail,
+  listMeetingCaptionsWindow,
   listUserMeetings,
   saveMeetingAnalysisResult,
   setMeetingStatus,
+  updateMeetingGapStatus,
   updateMeetingQuestion,
 } from '../db/meetingsRepo.ts';
 
 export const meetingsRouter = Router();
+
+const meetingAiLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 30,
+  keyPrefix: 'meeting-ai',
+  keyByUser: true,
+  message: 'Too many meeting analysis requests. Please wait a few minutes and try again.',
+});
+
+const captionSyncLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 600,
+  keyPrefix: 'meeting-caption-sync',
+  keyByUser: true,
+  message: 'Too many caption sync requests. Please wait briefly and retry.',
+});
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -54,6 +83,7 @@ meetingsRouter.get('/providers', requireAuth, (_req, res) => {
 meetingsRouter.post(
   '/upload',
   requireAuth,
+  meetingAiLimiter,
   (req, res, next) => {
     upload.single('file')(req, res, (err) => {
       if (err) {
@@ -134,12 +164,12 @@ meetingsRouter.post(
 
 /**
  * Unified JSON transcript ingestion endpoint used by:
- * 1) Official Google Meet / Google Drive sync (plain-text & exported Google Docs)
- * 2) BriefReady Chrome Extension (Manifest V3) consented caption & meeting note capture
+ * BriefReady Chrome Extension (Manifest V3) consented caption & meeting note fallback
  */
 meetingsRouter.post(
   '/ingest',
   requireAuth,
+  meetingAiLimiter,
   async (req: AuthRequest, res: Response) => {
     const parsed = MeetingIngestSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -176,11 +206,12 @@ meetingsRouter.post(
 
     const resolvedFileType =
       parsed.data.fileType ??
-      (parsed.data.sourceType === 'google_meet'
-        ? 'google_doc'
-        : parsed.data.sourceType === 'chrome_extension'
-          ? 'live_capture'
-          : 'txt');
+      (parsed.data.sourceType === 'chrome_extension' ||
+      parsed.data.sourceType === 'google_meet' ||
+      parsed.data.sourceType === 'zoom' ||
+      parsed.data.sourceType === 'microsoft_teams'
+        ? 'live_capture'
+        : 'txt');
 
     const userId = req.dbUser!.id;
 
@@ -262,13 +293,230 @@ meetingsRouter.post(
 );
 
 meetingsRouter.post(
-  '/:meetingId/analyze',
+  '/sessions',
+  requireAuth,
+  captionSyncLimiter,
+  async (req: AuthRequest, res: Response) => {
+    const parsed = MeetingSessionCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message || 'Invalid live meeting session payload.',
+      });
+    }
+
+    try {
+      const result = await createOrGetLiveMeetingSession(req.dbUser!.id, {
+        clientSessionId: parsed.data.clientSessionId,
+        externalMeetingKey: parsed.data.externalMeetingKey,
+        projectId: parsed.data.projectId,
+        projectName: parsed.data.projectName,
+        meetingTitle: parsed.data.meetingTitle,
+        meetingDate: parsed.data.meetingDate,
+        sourceType: parsed.data.sourceType,
+        consentConfirmed: parsed.data.consentConfirmed,
+      });
+
+      return res.status(result.created ? 201 : 200).json(result);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to create or resume meeting session.';
+      const status = message.includes('Selected BriefReady project') ? 404 : 500;
+      return res.status(status).json({ error: message });
+    }
+  }
+);
+
+meetingsRouter.post(
+  '/:meetingId/captions',
+  requireAuth,
+  captionSyncLimiter,
+  async (req: AuthRequest, res: Response) => {
+    const idParsed = MeetingIdParamSchema.safeParse(req.params.meetingId);
+    if (!idParsed.success) {
+      return res.status(400).json({ error: 'Invalid meeting ID.' });
+    }
+
+    const bodyParsed = MeetingCaptionBatchSchema.safeParse(req.body);
+    if (!bodyParsed.success) {
+      return res.status(400).json({
+        error:
+          bodyParsed.error.issues[0]?.message || 'Invalid caption batch payload.',
+      });
+    }
+
+    try {
+      const ack = await appendMeetingCaptionsBatch(
+        req.dbUser!.id,
+        idParsed.data,
+        bodyParsed.data
+      );
+      if (!ack) {
+        return res.status(404).json({ error: 'Meeting not found.' });
+      }
+      return res.json(ack);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to synchronize caption batch.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+meetingsRouter.get(
+  '/:meetingId/captions',
   requireAuth,
   async (req: AuthRequest, res: Response) => {
     const idParsed = MeetingIdParamSchema.safeParse(req.params.meetingId);
     if (!idParsed.success) {
       return res.status(400).json({ error: 'Invalid meeting ID.' });
     }
+
+    const queryParsed = MeetingCaptionsQuerySchema.safeParse(req.query);
+    if (!queryParsed.success) {
+      return res.status(400).json({ error: 'Invalid caption pagination parameters.' });
+    }
+
+    try {
+      const result = await listMeetingCaptionsWindow(
+        req.dbUser!.id,
+        idParsed.data,
+        queryParsed.data.afterSeq,
+        queryParsed.data.limit
+      );
+      if (!result) {
+        return res.status(404).json({ error: 'Meeting not found.' });
+      }
+      return res.json(result);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to load meeting captions.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+meetingsRouter.post(
+  '/:meetingId/complete',
+  requireAuth,
+  captionSyncLimiter,
+  async (req: AuthRequest, res: Response) => {
+    const idParsed = MeetingIdParamSchema.safeParse(req.params.meetingId);
+    if (!idParsed.success) {
+      return res.status(400).json({ error: 'Invalid meeting ID.' });
+    }
+
+    const bodyParsed = MeetingCompleteSchema.safeParse(req.body ?? {});
+    if (!bodyParsed.success) {
+      return res.status(400).json({
+        error: bodyParsed.error.issues[0]?.message || 'Invalid completion request.',
+      });
+    }
+
+    const userId = req.dbUser!.id;
+    const meetingId = idParsed.data;
+
+    try {
+      const completedMeeting = await completeLiveMeetingSession(
+        userId,
+        meetingId,
+        bodyParsed.data.status
+      );
+      if (!completedMeeting) {
+        return res.status(404).json({ error: 'Meeting not found.' });
+      }
+
+      if (!bodyParsed.data.autoAnalyze) {
+        return res.json({
+          meeting: completedMeeting,
+          analyzed: Boolean(completedMeeting.analysis),
+        });
+      }
+
+      if (completedMeeting.analysis && !bodyParsed.data.forceReanalyze) {
+        return res.json({
+          meeting: completedMeeting,
+          analyzed: true,
+          reusedExistingAnalysis: true,
+        });
+      }
+
+      const transcriptText = completedMeeting.transcript?.extractedText?.trim() || '';
+      if (transcriptText.length < MIN_TRANSCRIPT_CHARS) {
+        return res.json({
+          meeting: completedMeeting,
+          analyzed: false,
+          analysisError:
+            'Transcript is too short (fewer than 30 characters) for AI analysis.',
+        });
+      }
+
+      try {
+        await setMeetingStatus(userId, meetingId, 'analyzing');
+        const linkedProject = completedMeeting.projectId
+          ? await getProjectDetail(userId, completedMeeting.projectId)
+          : null;
+        const verified = await analyzeMeetingTranscriptWithGroq(
+          transcriptText,
+          {
+            projectName: completedMeeting.projectName,
+            meetingTitle: completedMeeting.title,
+            meetingDate: completedMeeting.meetingDate,
+          },
+          linkedProject
+        );
+        const analyzedMeeting = await saveMeetingAnalysisResult(
+          userId,
+          meetingId,
+          verified
+        );
+        return res.json({
+          meeting: analyzedMeeting,
+          analyzed: true,
+        });
+      } catch (analysisErr: unknown) {
+        await setMeetingStatus(userId, meetingId, 'completed');
+        const analysisError =
+          analysisErr instanceof Error
+            ? analysisErr.message
+            : 'Saved transcript, but AI analysis could not run right now.';
+        const refreshed = (await getMeetingDetail(userId, meetingId)) ?? completedMeeting;
+        return res.json({
+          meeting: refreshed,
+          analyzed: false,
+          analysisError,
+        });
+      }
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to complete meeting session.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+meetingsRouter.post(
+  '/:meetingId/analyze',
+  requireAuth,
+  meetingAiLimiter,
+  async (req: AuthRequest, res: Response) => {
+    const idParsed = MeetingIdParamSchema.safeParse(req.params.meetingId);
+    if (!idParsed.success) {
+      return res.status(400).json({ error: 'Invalid meeting ID.' });
+    }
+
+    const optsParsed = MeetingAnalyzeOptionsSchema.safeParse(req.body ?? {});
+    const forceReanalyze =
+      (optsParsed.success && optsParsed.data.forceReanalyze) ||
+      req.query.force === 'true';
 
     const wantsStream = req.headers.accept?.includes('text/event-stream');
     const userId = req.dbUser!.id;
@@ -287,6 +535,26 @@ meetingsRouter.post(
       return res
         .status(404)
         .json({ error: 'Meeting or transcript not found.' });
+    }
+
+    if (meeting.transcript.extractedText.trim().length < MIN_TRANSCRIPT_CHARS) {
+      return res.status(400).json({
+        error:
+          'Transcript is incomplete (fewer than 30 characters). Capture or upload a complete transcript before analyzing.',
+      });
+    }
+
+    if (meeting.analysis && !forceReanalyze) {
+      if (wantsStream) {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders();
+        writeSseEvent(res, { type: 'complete', meeting, deduplicated: true });
+        res.end();
+        return;
+      }
+      return res.json({ meeting, deduplicated: true });
     }
 
     if (wantsStream) {
@@ -477,6 +745,44 @@ meetingsRouter.get(
         error instanceof Error
           ? error.message
           : 'Unable to fetch requirement gaps.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+meetingsRouter.patch(
+  '/:meetingId/gaps/:gapId',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const meetingIdParsed = MeetingIdParamSchema.safeParse(req.params.meetingId);
+    const gapIdParsed = GapIdParamSchema.safeParse(req.params.gapId);
+    if (!meetingIdParsed.success || !gapIdParsed.success) {
+      return res.status(400).json({ error: 'Invalid meeting or gap ID.' });
+    }
+
+    const bodyParsed = UpdateMeetingGapSchema.safeParse(req.body);
+    if (!bodyParsed.success) {
+      return res.status(400).json({
+        error: bodyParsed.error.issues[0]?.message || 'Invalid gap status update.',
+      });
+    }
+
+    try {
+      const updated = await updateMeetingGapStatus(
+        req.dbUser!.id,
+        meetingIdParsed.data,
+        gapIdParsed.data,
+        bodyParsed.data.status
+      );
+      if (!updated) {
+        return res
+          .status(404)
+          .json({ error: 'Meeting or requirement gap not found.' });
+      }
+      return res.json({ meeting: updated });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to update gap status.';
       return res.status(500).json({ error: message });
     }
   }

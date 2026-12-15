@@ -21,7 +21,8 @@ export const createPool = () => {
             database: dbConfig.database,
           }),
       ssl: dbConfig.ssl,
-      max: 10,
+      max: 6,
+      idleTimeoutMillis: 15000,
       connectionTimeoutMillis: 15000,
     });
 

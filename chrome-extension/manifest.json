@@ -1,20 +1,22 @@
 {
   "manifest_version": 3,
   "name": "BriefReady Meeting Companion",
-  "version": "1.1.0",
-  "description": "Consent-gated automatic live caption capture and requirement gap checklist for Google Meet, Zoom Web, and Microsoft Teams Web.",
+  "version": "1.2.0",
+  "description": "Consent-gated real-time live caption capture, offline buffering, incremental sync, and requirement gap checklist for Google Meet, Zoom Web, and Microsoft Teams Web.",
   "permissions": [
     "sidePanel",
     "activeTab",
     "storage",
-    "scripting"
+    "scripting",
+    "alarms"
   ],
   "host_permissions": [
     "https://meet.google.com/*",
-    "https://app.zoom.us/*",
+    "https://*.zoom.us/*",
     "https://teams.microsoft.com/*",
     "https://teams.live.com/*",
     "https://*.run.app/*",
+    "https://*.onrender.com/*",
     "http://localhost:3000/*",
     "http://127.0.0.1:3000/*"
   ],
@@ -31,11 +33,19 @@
     {
       "matches": [
         "https://meet.google.com/*",
-        "https://app.zoom.us/*",
+        "https://*.zoom.us/*",
         "https://teams.microsoft.com/*",
         "https://teams.live.com/*"
       ],
       "js": [
+        "shared/constants.js",
+        "core/deduplication.js",
+        "core/speakerTracker.js",
+        "platforms/meet/adapter.js",
+        "platforms/zoom/adapter.js",
+        "platforms/teams/adapter.js",
+        "core/platformRegistry.js",
+        "core/captionManager.js",
         "content.js"
       ],
       "run_at": "document_idle"

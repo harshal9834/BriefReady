@@ -1,5 +1,11 @@
-import { createGroqClient, GroqServiceError } from './groqService.ts';
+import {
+  createGroqClient,
+  GroqServiceError,
+  type GroqClientLike,
+} from './groqService.ts';
 import { findExactSourceQuote } from './requirementService.ts';
+import { buildDedupKey } from '../lib/dedup.ts';
+import { logger } from '../lib/logger.ts';
 import {
   GroqMeetingAnalysisResponseSchema,
   type GroqMeetingAnalysisResponse,
@@ -92,9 +98,10 @@ function extractJsonPayload(rawContent: string): unknown {
 }
 
 async function callGroqMeetingJson(
-  userPrompt: string
+  userPrompt: string,
+  groqOverride?: { client: GroqClientLike; model: string }
 ): Promise<GroqMeetingAnalysisResponse> {
-  const { client, model } = createGroqClient(MEETING_TIMEOUT_MS);
+  const { client, model } = groqOverride ?? createGroqClient(MEETING_TIMEOUT_MS);
 
   // Allow up to 1 safe retry if the model returns invalid JSON
   let lastParseError: string | null = null;
@@ -173,7 +180,9 @@ async function callGroqMeetingJson(
     }
   }
 
-  console.error('Meeting analysis Groq validation failed after retry:', lastParseError);
+  logger.warn('Meeting analysis Groq validation failed after retry', {
+    lastParseError,
+  });
   throw new GroqServiceError(
     'The AI model returned an incomplete meeting report format. Please retry the analysis.',
     502,
@@ -339,13 +348,44 @@ export function verifyAndNormalizeMeetingAnalysis(
     }
   }
 
+  // Deduplicate requirements, action items, and gaps deterministically
+  const seenReqKeys = new Set<string>();
+  const dedupedRequirements: VerifiedMeetingRequirementInput[] = [];
+  for (const r of verifiedRequirements) {
+    const key = buildDedupKey(r.classification, r.title);
+    if (!seenReqKeys.has(key)) {
+      seenReqKeys.add(key);
+      dedupedRequirements.push(r);
+    }
+  }
+
+  const seenActionKeys = new Set<string>();
+  const dedupedActionItems: VerifiedMeetingActionItemInput[] = [];
+  for (const item of actionItems) {
+    const key = buildDedupKey(item.task, item.owner);
+    if (!seenActionKeys.has(key)) {
+      seenActionKeys.add(key);
+      dedupedActionItems.push(item);
+    }
+  }
+
+  const seenGapKeys = new Set<string>();
+  const dedupedGaps: VerifiedMeetingGapInput[] = [];
+  for (const g of gaps) {
+    const key = buildDedupKey(g.gapType, g.title);
+    if (!seenGapKeys.has(key)) {
+      seenGapKeys.add(key);
+      dedupedGaps.push(g);
+    }
+  }
+
   // Deterministic qualitative readiness check (never arbitrary percentages)
   const hasCriticalQuestion = questions.some((q) => q.priority === 'critical');
-  const hasConflict = verifiedRequirements.some(
+  const hasConflict = dedupedRequirements.some(
     (r) => r.classification === 'conflicting'
   );
-  const hasCriticalGap = gaps.some((g) => g.severity === 'critical');
-  const hasOpenAmbiguity = verifiedRequirements.some(
+  const hasCriticalGap = dedupedGaps.some((g) => g.severity === 'critical');
+  const hasOpenAmbiguity = dedupedRequirements.some(
     (r) =>
       r.classification === 'discussed_not_finalized' ||
       r.classification === 'missing' ||
@@ -361,7 +401,7 @@ export function verifyAndNormalizeMeetingAnalysis(
       readinessReason =
         'Critical requirement gaps, conflicts, or blocking questions from this meeting remain unresolved.';
     }
-  } else if (hasOpenAmbiguity || questions.length > 0 || gaps.length > 0) {
+  } else if (hasOpenAmbiguity || questions.length > 0 || dedupedGaps.length > 0) {
     readinessStatus = 'needs_clarification';
     if (!readinessReason) {
       readinessReason =
@@ -371,7 +411,125 @@ export function verifyAndNormalizeMeetingAnalysis(
 
   return {
     meetingSummary: raw.meeting_summary,
-    requirements: verifiedRequirements,
+    requirements: dedupedRequirements,
+    gaps: dedupedGaps,
+    actionItems: dedupedActionItems,
+    dependencies,
+    questions,
+    readinessStatus,
+    readinessReason,
+  };
+}
+
+export function splitTranscriptIntoChunks(
+  transcriptText: string,
+  maxChunkChars = 30000
+): string[] {
+  const trimmed = transcriptText.trim();
+  if (trimmed.length <= maxChunkChars) {
+    return [trimmed];
+  }
+
+  const lines = trimmed.split('\n');
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const line of lines) {
+    if (line.length > maxChunkChars) {
+      if (current) {
+        chunks.push(current.trim());
+        current = '';
+      }
+      for (let i = 0; i < line.length; i += maxChunkChars) {
+        chunks.push(line.slice(i, i + maxChunkChars));
+      }
+      continue;
+    }
+
+    if (current.length + line.length + 1 > maxChunkChars && current.length > 0) {
+      chunks.push(current.trim());
+      current = line;
+    } else {
+      current = current ? `${current}\n${line}` : line;
+    }
+  }
+
+  if (current.trim()) {
+    chunks.push(current.trim());
+  }
+
+  return chunks;
+}
+
+export function mergeVerifiedMeetingPayloads(
+  payloads: VerifiedMeetingAnalysisPayload[]
+): VerifiedMeetingAnalysisPayload {
+  if (payloads.length === 1) return payloads[0];
+
+  const reqMap = new Map<string, VerifiedMeetingRequirementInput>();
+  const gapMap = new Map<string, VerifiedMeetingGapInput>();
+  const actionMap = new Map<string, VerifiedMeetingActionItemInput>();
+  const depMap = new Map<string, MeetingDependencyItem>();
+  const qMap = new Map<string, VerifiedMeetingQuestionInput>();
+  const summaries: string[] = [];
+
+  for (const p of payloads) {
+    if (p.meetingSummary) summaries.push(p.meetingSummary);
+
+    for (const r of p.requirements) {
+      const key = buildDedupKey(r.classification, r.title);
+      if (!reqMap.has(key)) reqMap.set(key, r);
+    }
+    for (const g of p.gaps) {
+      const key = buildDedupKey(g.gapType, g.title);
+      if (!gapMap.has(key)) gapMap.set(key, g);
+    }
+    for (const a of p.actionItems) {
+      const key = buildDedupKey(a.task, a.owner);
+      if (!actionMap.has(key)) actionMap.set(key, a);
+    }
+    for (const d of p.dependencies) {
+      const key = buildDedupKey(d.decision, d.relatedRequirement);
+      if (!depMap.has(key)) {
+        depMap.set(key, { ...d, id: `mdep-${depMap.size + 1}` });
+      }
+    }
+    for (const q of p.questions) {
+      const key = buildDedupKey(q.question);
+      if (!qMap.has(key)) qMap.set(key, q);
+    }
+  }
+
+  const requirements = Array.from(reqMap.values());
+  const gaps = Array.from(gapMap.values());
+  const actionItems = Array.from(actionMap.values());
+  const dependencies = Array.from(depMap.values());
+  const questions = Array.from(qMap.values());
+
+  const hasCriticalQuestion = questions.some((q) => q.priority === 'critical');
+  const hasConflict = requirements.some((r) => r.classification === 'conflicting');
+  const hasCriticalGap = gaps.some((g) => g.severity === 'critical');
+  const hasOpenAmbiguity = requirements.some(
+    (r) =>
+      r.classification === 'discussed_not_finalized' ||
+      r.classification === 'missing' ||
+      r.classification === 'unclear'
+  );
+
+  let readinessStatus: ReadinessStatus = 'ready_for_planning';
+  let readinessReason =
+    payloads.find((p) => p.readinessReason)?.readinessReason ||
+    'All requirements reviewed across transcript segments.';
+
+  if (hasConflict || hasCriticalQuestion || hasCriticalGap) {
+    readinessStatus = 'critical_decisions_pending';
+  } else if (hasOpenAmbiguity || questions.length > 0 || gaps.length > 0) {
+    readinessStatus = 'needs_clarification';
+  }
+
+  return {
+    meetingSummary: summaries.slice(0, 3).join(' '),
+    requirements,
     gaps,
     actionItems,
     dependencies,
@@ -384,13 +542,31 @@ export function verifyAndNormalizeMeetingAnalysis(
 export async function analyzeMeetingTranscriptWithGroq(
   transcriptText: string,
   meta: { projectName: string; meetingTitle: string; meetingDate: string },
-  existingProject: ProjectDetailRecord | null
+  existingProject: ProjectDetailRecord | null,
+  groqOverride?: { client: GroqClientLike; model: string }
 ): Promise<VerifiedMeetingAnalysisPayload> {
-  const userPrompt = buildMeetingAnalysisUserPrompt(
-    transcriptText,
-    meta,
-    existingProject
-  );
-  const raw = await callGroqMeetingJson(userPrompt);
-  return verifyAndNormalizeMeetingAnalysis(transcriptText, raw);
+  const chunks = splitTranscriptIntoChunks(transcriptText, 30000);
+  if (chunks.length > 1) {
+    logger.info('Analyzing long meeting transcript across chunks', {
+      chunkCount: chunks.length,
+      transcriptLength: transcriptText.length,
+    });
+  }
+
+  const verifiedChunks: VerifiedMeetingAnalysisPayload[] = [];
+  for (let i = 0; i < chunks.length && i < 6; i++) {
+    const chunkLabel =
+      chunks.length > 1
+        ? `${meta.meetingTitle} (Part ${i + 1}/${Math.min(chunks.length, 6)})`
+        : meta.meetingTitle;
+    const userPrompt = buildMeetingAnalysisUserPrompt(
+      chunks[i],
+      { ...meta, meetingTitle: chunkLabel },
+      existingProject
+    );
+    const raw = await callGroqMeetingJson(userPrompt, groqOverride);
+    verifiedChunks.push(verifyAndNormalizeMeetingAnalysis(transcriptText, raw));
+  }
+
+  return mergeVerifiedMeetingPayloads(verifiedChunks);
 }

@@ -19,17 +19,17 @@ const SUPPORTED_PLATFORMS = [
   {
     name: 'Google Meet',
     host: 'meet.google.com',
-    capture: 'Live captions DOM adapter + manual notes fallback',
+    capture: 'Live captions DOM adapter, speaker extraction & incremental sync',
   },
   {
     name: 'Zoom Web Client',
     host: 'app.zoom.us',
-    capture: 'Live captions DOM adapter + manual notes fallback',
+    capture: 'Live captions DOM adapter (when CC/Live Transcript enabled) + manual fallback',
   },
   {
     name: 'Microsoft Teams Web',
     host: 'teams.microsoft.com · teams.live.com',
-    capture: 'Live captions DOM adapter + manual notes fallback',
+    capture: 'Live captions DOM adapter (data-tid selectors) + manual fallback',
   },
 ];
 

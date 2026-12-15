@@ -20,6 +20,10 @@ import { ReadinessBanner } from './ReadinessBanner.tsx';
 
 interface ClarificationsPageProps {
   project: ProjectDetailRecord | null;
+  priorityFilter: 'all' | ClarificationPriority;
+  stateFilter: 'all' | 'open' | 'resolved';
+  onChangePriorityFilter: (priority: 'all' | ClarificationPriority) => void;
+  onChangeStateFilter: (state: 'all' | 'open' | 'resolved') => void;
   onUpdateClarification: (payload: {
     clarificationId: number;
     question?: string;
@@ -65,12 +69,14 @@ const PRIORITY_GROUPS: Array<{
 
 export function ClarificationsPage({
   project,
+  priorityFilter,
+  stateFilter,
+  onChangePriorityFilter,
+  onChangeStateFilter,
   onUpdateClarification,
   onNotify,
   onNavigateView,
 }: ClarificationsPageProps) {
-  const [priorityFilter, setPriorityFilter] = useState<'all' | ClarificationPriority>('all');
-  const [stateFilter, setStateFilter] = useState<'all' | 'open' | 'resolved'>('all');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState('');
   const [answerDrafts, setAnswerDrafts] = useState<Record<number, string>>({});
@@ -291,7 +297,7 @@ export function ClarificationsPage({
             <button
               key={level}
               type="button"
-              onClick={() => setPriorityFilter(level)}
+              onClick={() => onChangePriorityFilter(level)}
               className={`px-3 py-1 text-xs font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 priorityFilter === level
                   ? 'bg-white text-[#4C1D95] shadow-sm'
@@ -308,7 +314,7 @@ export function ClarificationsPage({
             <button
               key={state}
               type="button"
-              onClick={() => setStateFilter(state)}
+              onClick={() => onChangeStateFilter(state)}
               className={`px-3 py-1 text-xs font-semibold rounded-md capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 stateFilter === state
                   ? 'bg-white text-[#0F172A] shadow-sm'

@@ -189,4 +189,17 @@ test('getServerConfig validates PORT range', () => {
       assert.equal(cfg.ssl, false);
     }
   );
+
+  withEnv(
+    {
+      DATABASE_URL: undefined,
+      SQL_HOST: 'localhost',
+      SQL_USER: 'YOUR_DB_USER',
+      SQL_PASSWORD: 'YOUR_DB_PASSWORD',
+      SQL_DB_NAME: 'briefready',
+    },
+    () => {
+      assert.throws(() => getDatabaseConfig(), /SQL_USER.*SQL_PASSWORD/);
+    }
+  );
 });

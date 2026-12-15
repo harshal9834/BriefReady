@@ -1,4 +1,5 @@
 import type { GroqAnalysisResponse } from '../schemas/analysis.ts';
+import { buildDedupKey } from '../lib/dedup.ts';
 import type {
   ClarificationPriority,
   DependencyItem,
@@ -290,15 +291,26 @@ export function verifyAndNormalizeAnalysis(
     }
   }
 
+  // Deduplicate requirements deterministically by (status, normalized title)
+  const seenReqKeys = new Set<string>();
+  const dedupedRequirements: VerifiedRequirementInput[] = [];
+  for (const req of verifiedRequirements) {
+    const key = buildDedupKey(req.status, req.title);
+    if (!seenReqKeys.has(key)) {
+      seenReqKeys.add(key);
+      dedupedRequirements.push(req);
+    }
+  }
+
   const { readinessStatus, blockingDecisions } = evaluateProjectReadiness(
-    verifiedRequirements,
+    dedupedRequirements,
     clarifications.map((c) => ({ ...c, isResolved: false }))
   );
 
   return {
     projectTitle: overrideTitle?.trim() || raw.project_title,
     summary: raw.summary,
-    requirements: verifiedRequirements,
+    requirements: dedupedRequirements,
     dependencies,
     clarifications,
     readinessStatus,

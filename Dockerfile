@@ -17,10 +17,6 @@ RUN if [ -f package-lock.json ]; then \
       npm install --legacy-peer-deps; \
     fi
 
-# Optional public client-side build arg (never pass backend secrets as build args)
-ARG VITE_GOOGLE_CLIENT_ID=""
-ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
-
 # Copy application source (secrets and .env files are excluded by .dockerignore)
 COPY . .
 

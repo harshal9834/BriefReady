@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   briefs,
@@ -6,6 +6,7 @@ import {
   clarificationQuestions,
   meetingActionItems,
   meetingAnalyses,
+  meetingCaptions,
   meetingClarificationQuestions,
   meetingRequirements,
   meetings,
@@ -15,7 +16,20 @@ import {
   requirements,
 } from './schema.ts';
 import { evaluateProjectReadiness } from '../services/requirementService.ts';
+import { isNonFunctionalCategory } from '../services/briefService.ts';
+import { resolveActionItemDeadline } from '../services/projectKnowledgeService.ts';
+import { syncProjectKnowledge } from './knowledgeRepo.ts';
 import type { VerifiedMeetingAnalysisPayload } from '../services/meetingAnalysisService.ts';
+import {
+  assembleTranscriptFromCaptions,
+  reconcileCaptionBatch,
+  type IncomingCaptionInput,
+} from '../services/captionSyncService.ts';
+import {
+  buildDedupKey,
+  computeScopedTranscriptHash,
+} from '../lib/dedup.ts';
+import { logger } from '../lib/logger.ts';
 import type {
   ClarificationPriority,
   ReadinessStatus,
@@ -23,7 +37,11 @@ import type {
 import type {
   BriefAppliedChangeSummary,
   BriefUpdateHistoryRecord,
+  CaptionBatchAckResponse,
+  CaptionSegmentStatus,
   GapStatus,
+  MeetingCaptionRecord,
+  MeetingCaptureStatus,
   MeetingDetailRecord,
   MeetingFileType,
   MeetingQuestionStatus,
@@ -67,6 +85,24 @@ export async function createMeetingWithTranscript(
       verifiedProjectId = owned.id;
     }
 
+    const transcriptHash = computeScopedTranscriptHash(
+      verifiedProjectId,
+      input.extractedText
+    );
+
+    const existingMeeting = await db.query.meetings.findFirst({
+      where: and(
+        eq(meetings.userId, userId),
+        eq(meetings.transcriptHash, transcriptHash)
+      ),
+    });
+    if (existingMeeting) {
+      const existingDetail = await getMeetingDetail(userId, existingMeeting.id);
+      if (existingDetail) {
+        return existingDetail;
+      }
+    }
+
     const meetingId = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(meetings)
@@ -79,6 +115,7 @@ export async function createMeetingWithTranscript(
           sourceType: input.sourceType ?? 'transcript_upload',
           consentConfirmed: input.consentConfirmed,
           status: 'uploaded',
+          transcriptHash,
         })
         .returning();
 
@@ -100,7 +137,27 @@ export async function createMeetingWithTranscript(
     }
     return detail;
   } catch (error) {
-    console.error('Database error creating meeting:', error);
+    const pgCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: string }).code)
+        : undefined;
+    if (pgCode === '23505') {
+      const fallbackHash = computeScopedTranscriptHash(
+        input.projectId ?? null,
+        input.extractedText
+      );
+      const duplicate = await db.query.meetings.findFirst({
+        where: and(
+          eq(meetings.userId, userId),
+          eq(meetings.transcriptHash, fallbackHash)
+        ),
+      });
+      if (duplicate) {
+        const detail = await getMeetingDetail(userId, duplicate.id);
+        if (detail) return detail;
+      }
+    }
+    logger.error('Database error creating meeting', { error });
     if (
       error instanceof Error &&
       error.message.includes('Selected BriefReady project')
@@ -131,6 +188,7 @@ export async function listUserMeetings(
         requirements: true,
         gaps: true,
         questions: true,
+        captions: true,
       },
     });
 
@@ -142,6 +200,10 @@ export async function listUserMeetings(
       meetingDate: m.meetingDate,
       sourceType: m.sourceType as MeetingSourceType,
       status: m.status as MeetingStatus,
+      captureStatus: (m.captureStatus as MeetingCaptureStatus) ?? null,
+      lastSyncedAt: m.lastSyncedAt ? m.lastSyncedAt.toISOString() : null,
+      syncError: m.syncError ?? null,
+      captionCount: m.captions.length,
       filename: m.transcript?.originalFilename ?? null,
       wordCount: m.transcript?.wordCount ?? 0,
       readinessStatus: (m.analysis?.readinessStatus as ReadinessStatus) ?? null,
@@ -185,10 +247,28 @@ export async function getMeetingDetail(
         actionItems: true,
         questions: true,
         updateHistory: true,
+        captions: true,
       },
     });
 
     if (!row) return null;
+
+    const orderedCaptions: MeetingCaptionRecord[] = (row.captions ?? [])
+      .sort((a, b) => a.sequenceNumber - b.sequenceNumber || a.id - b.id)
+      .map((c) => ({
+        id: c.id,
+        meetingId: c.meetingId,
+        captionId: c.captionId,
+        platform: c.platform as MeetingSourceType,
+        speakerId: c.speakerId,
+        speakerName: c.speakerName,
+        text: c.text,
+        timestamp: c.timestamp,
+        capturedAt: c.capturedAt.toISOString(),
+        sequenceNumber: c.sequenceNumber,
+        captureStatus: c.captureStatus as CaptionSegmentStatus,
+        sourceMetadata: c.sourceMetadata ?? null,
+      }));
 
     return {
       id: row.id,
@@ -199,6 +279,13 @@ export async function getMeetingDetail(
       sourceType: row.sourceType as MeetingSourceType,
       consentConfirmed: row.consentConfirmed,
       status: row.status as MeetingStatus,
+      clientSessionId: row.clientSessionId ?? null,
+      externalMeetingKey: row.externalMeetingKey ?? null,
+      captureStatus: (row.captureStatus as MeetingCaptureStatus) ?? null,
+      lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+      syncError: row.syncError ?? null,
+      endedAt: row.endedAt ? row.endedAt.toISOString() : null,
+      captions: orderedCaptions,
       transcript: row.transcript
         ? {
             id: row.transcript.id,
@@ -258,7 +345,7 @@ export async function getMeetingDetail(
         .sort((a, b) => a.id - b.id)
         .map((a) => ({
           id: a.id,
-          meetingId: a.meetingId,
+          meetingId: a.meetingId ?? row.id,
           task: a.task,
           owner: a.owner,
           deadline: a.deadline,
@@ -329,6 +416,27 @@ export async function saveMeetingAnalysisResult(
     }
 
     await db.transaction(async (tx) => {
+      // Preserve any human answers/status on matching questions before re-analyzing
+      const priorQuestions = await tx
+        .select({
+          question: meetingClarificationQuestions.question,
+          status: meetingClarificationQuestions.status,
+          clientAnswer: meetingClarificationQuestions.clientAnswer,
+        })
+        .from(meetingClarificationQuestions)
+        .where(eq(meetingClarificationQuestions.meetingId, meetingId));
+
+      const priorQuestionState = new Map<
+        string,
+        { status: string; clientAnswer: string | null }
+      >();
+      for (const pq of priorQuestions) {
+        priorQuestionState.set(buildDedupKey(pq.question), {
+          status: pq.status,
+          clientAnswer: pq.clientAnswer,
+        });
+      }
+
       // Clear any previous analysis artifacts if re-analyzing the same meeting
       await tx
         .delete(meetingRequirements)
@@ -365,65 +473,105 @@ export async function saveMeetingAnalysisResult(
         });
 
       if (payload.requirements.length > 0) {
-        await tx.insert(meetingRequirements).values(
-          payload.requirements.map((r) => ({
-            meetingId,
-            classification: r.classification,
-            title: r.title,
-            description: r.description,
-            evidenceQuote: r.evidenceQuote,
-            category: r.category,
-            speaker: r.speaker,
-            timestamp: r.timestamp,
-            confidence: r.confidence,
-            isAiSuggestion: r.isAiSuggestion,
-            conflictDetail: r.conflictDetail,
-          }))
-        );
+        await tx
+          .insert(meetingRequirements)
+          .values(
+            payload.requirements.map((r) => ({
+              meetingId,
+              classification: r.classification,
+              title: r.title,
+              description: r.description,
+              evidenceQuote: r.evidenceQuote,
+              category: r.category,
+              speaker: r.speaker,
+              timestamp: r.timestamp,
+              confidence: r.confidence,
+              isAiSuggestion: r.isAiSuggestion,
+              conflictDetail: r.conflictDetail,
+              dedupKey: buildDedupKey(r.classification, r.title),
+            }))
+          )
+          .onConflictDoNothing({
+            target: [meetingRequirements.meetingId, meetingRequirements.dedupKey],
+          });
       }
 
       if (payload.gaps.length > 0) {
-        await tx.insert(requirementGaps).values(
-          payload.gaps.map((g) => ({
-            meetingId,
-            gapType: g.gapType,
-            title: g.title,
-            description: g.description,
-            existingBriefReference: g.existingBriefReference,
-            meetingEvidence: g.meetingEvidence,
-            recommendedAction: g.recommendedAction,
-            severity: g.severity,
-            status: 'open',
-          }))
-        );
+        await tx
+          .insert(requirementGaps)
+          .values(
+            payload.gaps.map((g) => ({
+              meetingId,
+              gapType: g.gapType,
+              title: g.title,
+              description: g.description,
+              existingBriefReference: g.existingBriefReference,
+              meetingEvidence: g.meetingEvidence,
+              recommendedAction: g.recommendedAction,
+              severity: g.severity,
+              status: 'open',
+              dedupKey: buildDedupKey(g.gapType, g.title),
+            }))
+          )
+          .onConflictDoNothing({
+            target: [requirementGaps.meetingId, requirementGaps.dedupKey],
+          });
       }
 
       if (payload.actionItems.length > 0) {
-        await tx.insert(meetingActionItems).values(
-          payload.actionItems.map((a) => ({
-            meetingId,
-            task: a.task,
-            owner: a.owner,
-            deadline: a.deadline,
-            evidenceQuote: a.evidenceQuote,
-            speaker: a.speaker,
-            timestamp: a.timestamp,
-          }))
-        );
+        await tx
+          .insert(meetingActionItems)
+          .values(
+            payload.actionItems.map((a) => {
+              const dl = resolveActionItemDeadline(a.deadline, owned.meetingDate);
+              return {
+                meetingId,
+                projectId: owned.projectId,
+                task: a.task,
+                owner: a.owner,
+                deadline: a.deadline,
+                dueDateIso: dl.dueDateIso,
+                needsDeadlineClarification: dl.needsDeadlineClarification,
+                priority: 'medium',
+                status: 'pending',
+                isAiSuggestion: true,
+                evidenceQuote: a.evidenceQuote,
+                speaker: a.speaker,
+                timestamp: a.timestamp,
+                dedupKey: buildDedupKey(a.task, a.owner),
+              };
+            })
+          )
+          .onConflictDoNothing({
+            target: [meetingActionItems.meetingId, meetingActionItems.dedupKey],
+          });
       }
 
       if (payload.questions.length > 0) {
-        await tx.insert(meetingClarificationQuestions).values(
-          payload.questions.map((q) => ({
-            meetingId,
-            question: q.question,
-            whyItMatters: q.whyItMatters,
-            relatedRequirement: q.relatedRequirement,
-            priority: q.priority,
-            status: 'pending',
-            clientAnswer: null,
-          }))
-        );
+        await tx
+          .insert(meetingClarificationQuestions)
+          .values(
+            payload.questions.map((q) => {
+              const qKey = buildDedupKey(q.question);
+              const preserved = priorQuestionState.get(qKey);
+              return {
+                meetingId,
+                question: q.question,
+                whyItMatters: q.whyItMatters,
+                relatedRequirement: q.relatedRequirement,
+                priority: q.priority,
+                status: preserved?.status ?? 'pending',
+                clientAnswer: preserved?.clientAnswer ?? null,
+                dedupKey: qKey,
+              };
+            })
+          )
+          .onConflictDoNothing({
+            target: [
+              meetingClarificationQuestions.meetingId,
+              meetingClarificationQuestions.dedupKey,
+            ],
+          });
       }
 
       await tx
@@ -435,6 +583,9 @@ export async function saveMeetingAnalysisResult(
     const detail = await getMeetingDetail(userId, meetingId);
     if (!detail) {
       throw new Error('Failed to load analyzed meeting report.');
+    }
+    if (owned.projectId) {
+      await syncProjectKnowledge(userId, owned.projectId).catch(() => {});
     }
     return detail;
   } catch (error) {
@@ -522,6 +673,37 @@ export async function deleteMeetingQuestion(
   } catch (error) {
     console.error('Database error deleting meeting question:', error);
     throw new Error('Failed to delete meeting question.', { cause: error });
+  }
+}
+
+export async function updateMeetingGapStatus(
+  userId: number,
+  meetingId: number,
+  gapId: number,
+  status: GapStatus
+): Promise<MeetingDetailRecord | null> {
+  try {
+    const owned = await db.query.meetings.findFirst({
+      where: and(eq(meetings.id, meetingId), eq(meetings.userId, userId)),
+    });
+    if (!owned) return null;
+
+    const updated = await db
+      .update(requirementGaps)
+      .set({ status })
+      .where(
+        and(
+          eq(requirementGaps.id, gapId),
+          eq(requirementGaps.meetingId, meetingId)
+        )
+      )
+      .returning({ id: requirementGaps.id });
+
+    if (updated.length === 0) return null;
+    return getMeetingDetail(userId, meetingId);
+  } catch (error) {
+    logger.error('Database error updating meeting gap status', { error });
+    throw new Error('Failed to update requirement gap status.', { cause: error });
   }
 }
 
@@ -637,6 +819,7 @@ export async function applyApprovedMeetingUpdatesToProject(
     const existingBrief = ownedProject.brief;
     const nextConfirmedScope = [...(existingBrief.confirmedScope ?? [])];
     const nextFunctional = [...(existingBrief.functionalRequirements ?? [])];
+    const nextNonFunctional = [...(existingBrief.nonFunctionalRequirements ?? [])];
     const nextDeliverables = [...(existingBrief.deliverablesChecklist ?? [])];
     const nextUnresolved = [...(existingBrief.unresolvedDecisions ?? [])];
     const nextBriefQuestions = [
@@ -659,7 +842,15 @@ export async function applyApprovedMeetingUpdatesToProject(
           .where(eq(meetings.id, meetingId));
       }
 
-      // 1. Apply approved meeting requirements
+      const existingProjectQuestions = await tx
+        .select({ question: clarificationQuestions.question })
+        .from(clarificationQuestions)
+        .where(eq(clarificationQuestions.projectId, ownedProject.id));
+      const existingQuestionKeys = new Set(
+        existingProjectQuestions.map((q) => buildDedupKey(q.question))
+      );
+
+      // 1. Apply approved meeting requirements (idempotent & NFR-aware)
       for (const req of selectedReqs) {
         const suffix = `[Meeting: ${ownedMeeting.title}]`;
         if (req.classification === 'confirmed') {
@@ -673,37 +864,65 @@ export async function applyApprovedMeetingUpdatesToProject(
               category: req.category,
               sourceType: 'confirmed',
             });
-            nextFunctional.push({
-              id: `mfunc-${meetingId}-${req.id}`,
-              title: req.title,
-              description: `${req.description} ${suffix}`,
-              sourceQuote: req.evidenceQuote,
-              category: req.category,
-              status: 'confirmed',
-            });
-            nextDeliverables.push({
-              id: `mdeliv-${meetingId}-${req.id}`,
-              label: req.title,
-              completed: false,
-              sourceType: 'confirmed',
-            });
             appliedSummary.addedConfirmedScope.push({
               title: req.title,
               sourceQuote: req.evidenceQuote,
             });
           }
 
-          await tx.insert(requirements).values({
-            projectId: ownedProject.id,
-            status: 'confirmed',
-            title: req.title,
-            description: `${req.description} ${suffix}`,
-            sourceQuote: req.evidenceQuote,
-            category: req.category,
-            reason: null,
-            whatNeedsClarification: null,
-            clarificationQuestion: null,
-          });
+          if (isNonFunctionalCategory(req.category)) {
+            const nfrId = `mnfr-${meetingId}-${req.id}`;
+            if (!nextNonFunctional.some((n) => n.id === nfrId)) {
+              nextNonFunctional.push({
+                id: nfrId,
+                title: req.title,
+                description: `${req.description} ${suffix}`,
+                sourceQuote: req.evidenceQuote,
+                category: req.category,
+                status: 'confirmed',
+              });
+            }
+          } else {
+            const funcId = `mfunc-${meetingId}-${req.id}`;
+            if (!nextFunctional.some((f) => f.id === funcId)) {
+              nextFunctional.push({
+                id: funcId,
+                title: req.title,
+                description: `${req.description} ${suffix}`,
+                sourceQuote: req.evidenceQuote,
+                category: req.category,
+                status: 'confirmed',
+              });
+            }
+          }
+
+          const delivId = `mdeliv-${meetingId}-${req.id}`;
+          if (!nextDeliverables.some((d) => d.id === delivId)) {
+            nextDeliverables.push({
+              id: delivId,
+              label: req.title,
+              completed: false,
+              sourceType: 'confirmed',
+            });
+          }
+
+          await tx
+            .insert(requirements)
+            .values({
+              projectId: ownedProject.id,
+              status: 'confirmed',
+              title: req.title,
+              description: `${req.description} ${suffix}`,
+              sourceQuote: req.evidenceQuote,
+              category: req.category,
+              reason: null,
+              whatNeedsClarification: null,
+              clarificationQuestion: null,
+              dedupKey: buildDedupKey('confirmed', req.title),
+            })
+            .onConflictDoNothing({
+              target: [requirements.projectId, requirements.dedupKey],
+            });
         } else {
           // Discussed not finalized, unclear, conflicting, or missing -> strictly added to Unresolved Decisions (To Be Confirmed)
           const unresId = `munres-${meetingId}-${req.id}`;
@@ -723,17 +942,26 @@ export async function applyApprovedMeetingUpdatesToProject(
             });
           }
 
-          await tx.insert(requirements).values({
-            projectId: ownedProject.id,
-            status: req.classification === 'missing' ? 'missing' : 'unclear',
-            title: req.title,
-            description: `${req.description} ${suffix}`,
-            sourceQuote: req.classification === 'missing' ? null : req.evidenceQuote,
-            category: req.category,
-            reason: reasonText,
-            whatNeedsClarification: req.conflictDetail || null,
-            clarificationQuestion: null,
-          });
+          const mappedStatus =
+            req.classification === 'missing' ? 'missing' : 'unclear';
+          await tx
+            .insert(requirements)
+            .values({
+              projectId: ownedProject.id,
+              status: mappedStatus,
+              title: req.title,
+              description: `${req.description} ${suffix}`,
+              sourceQuote:
+                req.classification === 'missing' ? null : req.evidenceQuote,
+              category: req.category,
+              reason: reasonText,
+              whatNeedsClarification: req.conflictDetail || null,
+              clarificationQuestion: null,
+              dedupKey: buildDedupKey(mappedStatus, req.title),
+            })
+            .onConflictDoNothing({
+              target: [requirements.projectId, requirements.dedupKey],
+            });
         }
       }
 
@@ -760,7 +988,7 @@ export async function applyApprovedMeetingUpdatesToProject(
           .where(eq(requirementGaps.id, gap.id));
       }
 
-      // 3. Apply approved clarification questions to project & brief
+      // 3. Apply approved clarification questions to project & brief (deduplicated)
       for (const q of selectedQuestions) {
         const bqId = `mbq-${meetingId}-${q.id}`;
         if (!nextBriefQuestions.some((item) => item.id === bqId)) {
@@ -777,17 +1005,21 @@ export async function applyApprovedMeetingUpdatesToProject(
           });
         }
 
-        await tx.insert(clarificationQuestions).values({
-          projectId: ownedProject.id,
-          requirementId: null,
-          question: q.question,
-          relatedRequirement: q.relatedRequirement,
-          whyItMatters: q.whyItMatters,
-          priority: q.priority,
-          priorityReason: `Generated from meeting "${ownedMeeting.title}" (${q.priority} priority).`,
-          isResolved: q.status === 'resolved',
-          clientAnswer: q.clientAnswer,
-        });
+        const qKey = buildDedupKey(q.question);
+        if (!existingQuestionKeys.has(qKey)) {
+          existingQuestionKeys.add(qKey);
+          await tx.insert(clarificationQuestions).values({
+            projectId: ownedProject.id,
+            requirementId: null,
+            question: q.question,
+            relatedRequirement: q.relatedRequirement,
+            whyItMatters: q.whyItMatters,
+            priority: q.priority,
+            priorityReason: `Generated from meeting "${ownedMeeting.title}" (${q.priority} priority).`,
+            isResolved: q.status === 'resolved',
+            clientAnswer: q.clientAnswer,
+          });
+        }
       }
 
       // 4. Persist updated brief (never modifying projects.originalRequest)
@@ -797,6 +1029,7 @@ export async function applyApprovedMeetingUpdatesToProject(
         .set({
           confirmedScope: nextConfirmedScope,
           functionalRequirements: nextFunctional,
+          nonFunctionalRequirements: nextNonFunctional,
           deliverablesChecklist: nextDeliverables,
           unresolvedDecisions: nextUnresolved,
           clientClarificationQuestions: nextBriefQuestions,
@@ -895,4 +1128,358 @@ export async function applyApprovedMeetingUpdatesToProject(
       cause: error,
     });
   }
+}
+
+export async function createOrGetLiveMeetingSession(
+  userId: number,
+  input: {
+    clientSessionId: string;
+    externalMeetingKey?: string;
+    projectId: number | null;
+    projectName: string;
+    meetingTitle: string;
+    meetingDate: string;
+    sourceType: MeetingSourceType;
+    consentConfirmed: boolean;
+  }
+): Promise<{ meeting: MeetingDetailRecord; created: boolean }> {
+  try {
+    let verifiedProjectId: number | null = null;
+    if (input.projectId) {
+      const owned = await db.query.projects.findFirst({
+        where: and(
+          eq(projects.id, input.projectId),
+          eq(projects.userId, userId)
+        ),
+      });
+      if (!owned) {
+        throw new Error('Selected BriefReady project was not found.');
+      }
+      verifiedProjectId = owned.id;
+    }
+
+    const existing = await db.query.meetings.findFirst({
+      where: and(
+        eq(meetings.userId, userId),
+        eq(meetings.clientSessionId, input.clientSessionId)
+      ),
+    });
+
+    if (existing) {
+      const detail = await getMeetingDetail(userId, existing.id);
+      if (detail) {
+        return { meeting: detail, created: false };
+      }
+    }
+
+    const [inserted] = await db
+      .insert(meetings)
+      .values({
+        userId,
+        projectId: verifiedProjectId,
+        projectName: input.projectName,
+        title: input.meetingTitle,
+        meetingDate: input.meetingDate,
+        sourceType: input.sourceType,
+        consentConfirmed: input.consentConfirmed,
+        status: 'active',
+        captureStatus: 'capturing',
+        clientSessionId: input.clientSessionId,
+        externalMeetingKey: input.externalMeetingKey ?? null,
+      })
+      .onConflictDoNothing({
+        target: [meetings.userId, meetings.clientSessionId],
+      })
+      .returning();
+
+    if (inserted) {
+      const detail = await getMeetingDetail(userId, inserted.id);
+      if (!detail) throw new Error('Unable to load newly created meeting session.');
+      return { meeting: detail, created: true };
+    }
+
+    const concurrent = await db.query.meetings.findFirst({
+      where: and(
+        eq(meetings.userId, userId),
+        eq(meetings.clientSessionId, input.clientSessionId)
+      ),
+    });
+    if (!concurrent) {
+      throw new Error('Failed to create or load live meeting session.');
+    }
+    const detail = await getMeetingDetail(userId, concurrent.id);
+    if (!detail) throw new Error('Unable to load meeting session.');
+    return { meeting: detail, created: false };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('Selected BriefReady project')
+    ) {
+      throw error;
+    }
+    logger.error('Database error creating live meeting session', { error });
+    throw new Error('Failed to create live meeting session.', { cause: error });
+  }
+}
+
+export async function appendMeetingCaptionsBatch(
+  userId: number,
+  meetingId: number,
+  input: {
+    captions: IncomingCaptionInput[];
+    captureStatus?: MeetingCaptureStatus;
+    meetingStatus?: MeetingStatus;
+  }
+): Promise<CaptionBatchAckResponse | null> {
+  try {
+    const owned = await db.query.meetings.findFirst({
+      where: and(eq(meetings.id, meetingId), eq(meetings.userId, userId)),
+    });
+    if (!owned) return null;
+
+    if (owned.projectId) {
+      const ownedProject = await db.query.projects.findFirst({
+        where: and(
+          eq(projects.id, owned.projectId),
+          eq(projects.userId, userId)
+        ),
+      });
+      if (!ownedProject) {
+        throw new Error('Linked project is not accessible for this user.');
+      }
+    }
+
+    const now = new Date();
+    const result = await db.transaction(async (tx) => {
+      // Lock the parent meeting row so concurrent caption batches serialize safely
+      await tx
+        .select({ id: meetings.id })
+        .from(meetings)
+        .where(eq(meetings.id, meetingId))
+        .for('update');
+
+      const existingRows = await tx
+        .select()
+        .from(meetingCaptions)
+        .where(eq(meetingCaptions.meetingId, meetingId))
+        .orderBy(asc(meetingCaptions.sequenceNumber), asc(meetingCaptions.id));
+
+      const reconciled = reconcileCaptionBatch(existingRows, input.captions);
+
+      if (reconciled.toInsert.length > 0) {
+        await tx
+          .insert(meetingCaptions)
+          .values(
+            reconciled.toInsert.map((item) => ({
+              meetingId,
+              captionId: item.captionId,
+              dedupKey: item.dedupKey,
+              platform: item.platform,
+              speakerId: item.speakerId ?? null,
+              speakerName: item.cleanSpeakerName,
+              text: item.cleanText,
+              timestamp: item.timestamp ?? null,
+              capturedAt: item.capturedAt ? new Date(item.capturedAt) : now,
+              sequenceNumber: item.sequenceNumber,
+              captureStatus: item.captureStatus,
+              sourceMetadata: item.sourceMetadata ?? null,
+              createdAt: now,
+              updatedAt: now,
+            }))
+          )
+          .onConflictDoNothing({
+            target: [meetingCaptions.meetingId, meetingCaptions.captionId],
+          });
+      }
+
+      for (const upd of reconciled.toUpdate) {
+        await tx
+          .update(meetingCaptions)
+          .set({
+            text: upd.cleanText,
+            dedupKey: upd.dedupKey,
+            speakerName: upd.cleanSpeakerName,
+            speakerId: upd.speakerId ?? null,
+            captureStatus: upd.captureStatus,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(meetingCaptions.meetingId, meetingId),
+              eq(meetingCaptions.captionId, upd.captionId)
+            )
+          );
+      }
+
+      const allOrdered = await tx
+        .select()
+        .from(meetingCaptions)
+        .where(eq(meetingCaptions.meetingId, meetingId))
+        .orderBy(asc(meetingCaptions.sequenceNumber), asc(meetingCaptions.id));
+
+      const assembled = assembleTranscriptFromCaptions(allOrdered);
+      if (assembled.extractedText) {
+        const filename = `${owned.title.slice(0, 80)} (Live Captions).txt`;
+        await tx
+          .insert(meetingTranscripts)
+          .values({
+            meetingId,
+            originalFilename: filename,
+            fileType: 'live_capture',
+            fileSizeBytes: assembled.fileSizeBytes,
+            extractedText: assembled.extractedText,
+            wordCount: assembled.wordCount,
+          })
+          .onConflictDoUpdate({
+            target: meetingTranscripts.meetingId,
+            set: {
+              fileSizeBytes: assembled.fileSizeBytes,
+              extractedText: assembled.extractedText,
+              wordCount: assembled.wordCount,
+            },
+          });
+      }
+
+      const nextStatus: MeetingStatus =
+        input.meetingStatus ??
+        (owned.status === 'completed' || owned.status === 'analyzed'
+          ? (owned.status as MeetingStatus)
+          : 'capturing');
+      const nextCaptureStatus: MeetingCaptureStatus =
+        input.captureStatus ??
+        ((owned.captureStatus as MeetingCaptureStatus) || 'capturing');
+
+      await tx
+        .update(meetings)
+        .set({
+          status: nextStatus,
+          captureStatus: nextCaptureStatus,
+          lastSyncedAt: now,
+          syncError: null,
+          updatedAt: now,
+        })
+        .where(eq(meetings.id, meetingId));
+
+      return {
+        meetingId,
+        acceptedCaptionIds: reconciled.acceptedCaptionIds,
+        alreadyExistingCaptionIds: reconciled.alreadyExistingCaptionIds,
+        rejectedCaptions: reconciled.rejectedCaptions,
+        totalCaptions: allOrdered.length,
+        wordCount: assembled.wordCount,
+        lastSyncedAt: now.toISOString(),
+        meetingStatus: nextStatus,
+        captureStatus: nextCaptureStatus,
+      } satisfies CaptionBatchAckResponse;
+    });
+
+    return result;
+  } catch (error) {
+    logger.error('Database error appending caption batch', { error, meetingId });
+    throw new Error('Failed to synchronize live captions to database.', {
+      cause: error,
+    });
+  }
+}
+
+export async function completeLiveMeetingSession(
+  userId: number,
+  meetingId: number,
+  status: 'completed' | 'interrupted' = 'completed'
+): Promise<MeetingDetailRecord | null> {
+  try {
+    const owned = await db.query.meetings.findFirst({
+      where: and(eq(meetings.id, meetingId), eq(meetings.userId, userId)),
+      with: { transcript: true },
+    });
+    if (!owned) return null;
+
+    const now = new Date();
+    let nextTranscriptHash: string | null = owned.transcriptHash;
+    if (owned.transcript?.extractedText) {
+      const candidateHash = computeScopedTranscriptHash(
+        owned.projectId,
+        owned.transcript.extractedText
+      );
+      const conflict = await db.query.meetings.findFirst({
+        where: and(
+          eq(meetings.userId, userId),
+          eq(meetings.transcriptHash, candidateHash)
+        ),
+      });
+      if (!conflict || conflict.id === meetingId) {
+        nextTranscriptHash = candidateHash;
+      }
+    }
+
+    const nextStatus: MeetingStatus =
+      owned.status === 'analyzed' ? 'analyzed' : status;
+
+    await db
+      .update(meetings)
+      .set({
+        status: nextStatus,
+        captureStatus: status === 'interrupted' ? 'interrupted' : 'completed',
+        endedAt: owned.endedAt ?? now,
+        transcriptHash: nextTranscriptHash,
+        updatedAt: now,
+      })
+      .where(and(eq(meetings.id, meetingId), eq(meetings.userId, userId)));
+
+    if (owned.projectId) {
+      await syncProjectKnowledge(userId, owned.projectId).catch(() => {});
+    }
+    return getMeetingDetail(userId, meetingId);
+  } catch (error) {
+    logger.error('Database error completing live meeting session', { error, meetingId });
+    throw new Error('Failed to complete meeting session.', { cause: error });
+  }
+}
+
+export async function listMeetingCaptionsWindow(
+  userId: number,
+  meetingId: number,
+  afterSeq = 0,
+  limit = 500
+): Promise<{
+  captions: MeetingCaptionRecord[];
+  hasMore: boolean;
+} | null> {
+  const owned = await db.query.meetings.findFirst({
+    where: and(eq(meetings.id, meetingId), eq(meetings.userId, userId)),
+  });
+  if (!owned) return null;
+
+  const rows = await db
+    .select()
+    .from(meetingCaptions)
+    .where(
+      and(
+        eq(meetingCaptions.meetingId, meetingId),
+        gt(meetingCaptions.sequenceNumber, afterSeq)
+      )
+    )
+    .orderBy(asc(meetingCaptions.sequenceNumber), asc(meetingCaptions.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const slice = hasMore ? rows.slice(0, limit) : rows;
+
+  return {
+    captions: slice.map((c) => ({
+      id: c.id,
+      meetingId: c.meetingId,
+      captionId: c.captionId,
+      platform: c.platform as MeetingSourceType,
+      speakerId: c.speakerId,
+      speakerName: c.speakerName,
+      text: c.text,
+      timestamp: c.timestamp,
+      capturedAt: c.capturedAt.toISOString(),
+      sequenceNumber: c.sequenceNumber,
+      captureStatus: c.captureStatus as CaptionSegmentStatus,
+      sourceMetadata: c.sourceMetadata ?? null,
+    })),
+    hasMore,
+  };
 }

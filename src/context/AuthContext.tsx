@@ -16,9 +16,7 @@ interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   signingIn: boolean;
-  connectingWorkspace: boolean;
   authError: string | null;
-  workspaceAccessToken: string | null;
   signInWithCredentials: (
     email: string,
     password: string
@@ -29,18 +27,12 @@ interface AuthContextValue {
     displayName?: string
   ) => Promise<AuthUser | null>;
   clearAuthError: () => void;
-  connectGoogleWorkspace: () => Promise<string | null>;
-  clearWorkspaceToken: () => void;
   signOutUser: () => Promise<void>;
   getIdToken: () => Promise<string>;
   getShortLivedToken: () => Promise<string>;
 }
 
 const TOKEN_STORAGE_KEY = 'briefready_jwt_token';
-const GOOGLE_WORKSPACE_SCOPES = [
-  'https://www.googleapis.com/auth/meetings.space.readonly',
-  'https://www.googleapis.com/auth/drive.readonly',
-].join(' ');
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -64,50 +56,12 @@ function saveStoredToken(token: string | null): void {
   }
 }
 
-async function loadGoogleIdentityScript(): Promise<void> {
-  if (
-    typeof window !== 'undefined' &&
-    (window as unknown as { google?: { accounts?: { oauth2?: unknown } } }).google
-      ?.accounts?.oauth2
-  ) {
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[data-gis-client="true"]'
-    );
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener(
-        'error',
-        () => reject(new Error('Failed to load Google Identity Services.')),
-        { once: true }
-      );
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.dataset.gisClient = 'true';
-    script.onload = () => resolve();
-    script.onerror = () =>
-      reject(new Error('Failed to load Google Identity Services.'));
-    document.head.appendChild(script);
-  });
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [token, setToken] = useState<string | null>(() => readStoredToken());
   const [loading, setLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
-  const [connectingWorkspace, setConnectingWorkspace] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  // Strictly in-memory Google Workspace OAuth token (never written to localStorage/sessionStorage)
-  const [workspaceAccessToken, setWorkspaceAccessToken] = useState<string | null>(
-    null
-  );
 
   useEffect(() => {
     let active = true;
@@ -136,7 +90,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         saveStoredToken(null);
         setToken(null);
         setUser(null);
-        setWorkspaceAccessToken(null);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -221,83 +174,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
-  const connectGoogleWorkspace = useCallback(async (): Promise<string | null> => {
-    const clientId = (
-      import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined
-    )?.trim();
-    if (!clientId) {
-      setAuthError(
-        'Google Meet & Drive OAuth requires VITE_GOOGLE_CLIENT_ID in .env.local.'
-      );
-      return null;
-    }
-
-    setConnectingWorkspace(true);
-    setAuthError(null);
-    try {
-      await loadGoogleIdentityScript();
-      const accessToken = await new Promise<string | null>((resolve, reject) => {
-        const googleObj = (
-          window as unknown as {
-            google?: {
-              accounts?: {
-                oauth2?: {
-                  initTokenClient: (config: {
-                    client_id: string;
-                    scope: string;
-                    callback: (resp: {
-                      access_token?: string;
-                      error?: string;
-                    }) => void;
-                    error_callback?: (err: { type?: string }) => void;
-                  }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
-                };
-              };
-            };
-          }
-        ).google;
-
-        const initTokenClient = googleObj?.accounts?.oauth2?.initTokenClient;
-        if (!initTokenClient) {
-          reject(new Error('Google OAuth client unavailable.'));
-          return;
-        }
-
-        const tokenClient = initTokenClient({
-          client_id: clientId,
-          scope: GOOGLE_WORKSPACE_SCOPES,
-          callback: (resp) => {
-            if (resp.error || !resp.access_token) {
-              reject(new Error(resp.error || 'Authorization cancelled.'));
-              return;
-            }
-            resolve(resp.access_token);
-          },
-          error_callback: (err) => {
-            reject(new Error(err.type || 'Google OAuth popup blocked or closed.'));
-          },
-        });
-        tokenClient.requestAccessToken({ prompt: 'consent select_account' });
-      });
-
-      setWorkspaceAccessToken(accessToken);
-      return accessToken;
-    } catch {
-      setAuthError('Unable to authorize Google Meet & Drive access right now.');
-      return null;
-    } finally {
-      setConnectingWorkspace(false);
-    }
-  }, []);
-
-  const clearWorkspaceToken = useCallback(() => {
-    setWorkspaceAccessToken(null);
-  }, []);
-
   const signOutUser = useCallback(async () => {
     saveStoredToken(null);
     setToken(null);
-    setWorkspaceAccessToken(null);
     setUser(null);
   }, []);
 
@@ -331,14 +210,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         loading,
         signingIn,
-        connectingWorkspace,
         authError,
-        workspaceAccessToken,
         signInWithCredentials,
         registerWithCredentials,
         clearAuthError,
-        connectGoogleWorkspace,
-        clearWorkspaceToken,
         signOutUser,
         getIdToken,
         getShortLivedToken,

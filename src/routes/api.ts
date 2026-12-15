@@ -1,9 +1,12 @@
 import { Router, type Response } from 'express';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { createRateLimiter } from '../middleware/security.ts';
 import {
   AnalyzeRequestSchema,
   CreateProjectSchema,
+  CreateRequirementSchema,
   ProjectIdParamSchema,
+  RequirementFilterQuerySchema,
   UpdateBriefSchema,
   UpdateClarificationSchema,
   UpdateProjectSchema,
@@ -18,9 +21,16 @@ import { verifyAndNormalizeAnalysis } from '../services/requirementService.ts';
 import {
   createAnalyzedProject,
   createManualProject,
+  createProjectRequirement,
   deleteProject,
+  deleteProjectRequirement,
+  DuplicateRecordError,
+  findExistingProjectByRequest,
   getProjectBrief,
   getProjectDetail,
+  getProjectRequirementById,
+  listProjectGaps,
+  listProjectRequirements,
   listUserProjects,
   saveProjectBrief,
   updateClarificationAndRequirement,
@@ -29,11 +39,23 @@ import {
 } from '../db/projectsRepo.ts';
 import { authRouter } from './auth.ts';
 import { meetingsRouter } from './meetings.ts';
+import { intelligenceRouter } from './intelligence.ts';
+import { knowledgeRouter } from './knowledge.ts';
 
 export const apiRouter = Router();
 
+const aiAnalyzeLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 30,
+  keyPrefix: 'ai-analyze',
+  keyByUser: true,
+  message: 'Too many requirement analysis requests. Please wait a few minutes and try again.',
+});
+
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/meetings', meetingsRouter);
+apiRouter.use('/projects', intelligenceRouter);
+apiRouter.use('/projects', knowledgeRouter);
 
 apiRouter.get('/health', (_req, res) => {
   res.json({
@@ -46,7 +68,7 @@ function writeSseEvent(res: Response, payload: Record<string, unknown>) {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
-apiRouter.post('/analyze', requireAuth, async (req: AuthRequest, res: Response) => {
+apiRouter.post('/analyze', requireAuth, aiAnalyzeLimiter, async (req: AuthRequest, res: Response) => {
   const wantsStream = req.headers.accept?.includes('text/event-stream');
   const parsed = AnalyzeRequestSchema.safeParse(req.body);
 
@@ -78,6 +100,25 @@ apiRouter.post('/analyze', requireAuth, async (req: AuthRequest, res: Response) 
     // Stage 1: Real validation & request preparation
     emitStage('reading', 'Reading project request');
     const { originalRequest, projectTitle } = parsed.data;
+
+    // Idempotency check: return existing project if identical request was already analyzed for this user
+    const existingProject = await findExistingProjectByRequest(
+      dbUser.id,
+      originalRequest
+    );
+    if (existingProject) {
+      emitStage('preparing', 'Loading existing project analysis');
+      if (wantsStream) {
+        writeSseEvent(res, {
+          type: 'complete',
+          project: existingProject,
+          deduplicated: true,
+        });
+        res.end();
+        return;
+      }
+      return res.status(200).json({ project: existingProject, deduplicated: true });
+    }
 
     // Stage 2: Real Groq LLM structured extraction
     emitStage('extracting', 'Extracting requirements');
@@ -335,6 +376,105 @@ apiRouter.post(
   }
 );
 
+apiRouter.get(
+  '/projects/:projectId/requirements',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const projectIdParsed = ProjectIdParamSchema.safeParse(req.params.projectId);
+    if (!projectIdParsed.success) {
+      return res.status(400).json({ error: 'Invalid project ID.' });
+    }
+    const queryParsed = RequirementFilterQuerySchema.safeParse(req.query);
+    if (!queryParsed.success) {
+      return res.status(400).json({ error: 'Invalid status filter.' });
+    }
+
+    try {
+      const items = await listProjectRequirements(
+        req.dbUser!.id,
+        projectIdParsed.data,
+        queryParsed.data.status
+      );
+      if (!items) {
+        return res.status(404).json({ error: 'Project not found.' });
+      }
+      return res.json({ requirements: items });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to load requirements.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.post(
+  '/projects/:projectId/requirements',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const projectIdParsed = ProjectIdParamSchema.safeParse(req.params.projectId);
+    if (!projectIdParsed.success) {
+      return res.status(400).json({ error: 'Invalid project ID.' });
+    }
+
+    const bodyParsed = CreateRequirementSchema.safeParse(req.body);
+    if (!bodyParsed.success) {
+      return res.status(400).json({
+        error:
+          bodyParsed.error.issues[0]?.message || 'Invalid requirement payload.',
+      });
+    }
+
+    try {
+      const created = await createProjectRequirement(
+        req.dbUser!.id,
+        projectIdParsed.data,
+        bodyParsed.data
+      );
+      if (!created) {
+        return res.status(404).json({ error: 'Project not found.' });
+      }
+      return res.status(201).json(created);
+    } catch (error: unknown) {
+      if (error instanceof DuplicateRecordError) {
+        return res.status(409).json({ error: error.message });
+      }
+      const message =
+        error instanceof Error ? error.message : 'Unable to create requirement.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.get(
+  '/projects/:projectId/requirements/:requirementId',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const projectIdParsed = ProjectIdParamSchema.safeParse(req.params.projectId);
+    const reqIdParsed = ProjectIdParamSchema.safeParse(req.params.requirementId);
+    if (!projectIdParsed.success || !reqIdParsed.success) {
+      return res.status(400).json({ error: 'Invalid project or requirement ID.' });
+    }
+
+    try {
+      const requirement = await getProjectRequirementById(
+        req.dbUser!.id,
+        projectIdParsed.data,
+        reqIdParsed.data
+      );
+      if (!requirement) {
+        return res
+          .status(404)
+          .json({ error: 'Project or requirement not found.' });
+      }
+      return res.json({ requirement });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to load requirement.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
 apiRouter.patch(
   '/projects/:projectId/requirements/:requirementId',
   requireAuth,
@@ -367,8 +507,64 @@ apiRouter.patch(
       }
       return res.json({ project: updatedProject });
     } catch (error: unknown) {
+      if (error instanceof DuplicateRecordError) {
+        return res.status(409).json({ error: error.message });
+      }
       const message =
         error instanceof Error ? error.message : 'Unable to update requirement.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.delete(
+  '/projects/:projectId/requirements/:requirementId',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const projectIdParsed = ProjectIdParamSchema.safeParse(req.params.projectId);
+    const reqIdParsed = ProjectIdParamSchema.safeParse(req.params.requirementId);
+    if (!projectIdParsed.success || !reqIdParsed.success) {
+      return res.status(400).json({ error: 'Invalid project or requirement ID.' });
+    }
+
+    try {
+      const updatedProject = await deleteProjectRequirement(
+        req.dbUser!.id,
+        projectIdParsed.data,
+        reqIdParsed.data
+      );
+      if (!updatedProject) {
+        return res
+          .status(404)
+          .json({ error: 'Project or requirement not found.' });
+      }
+      return res.json({ project: updatedProject });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to delete requirement.';
+      return res.status(500).json({ error: message });
+    }
+  }
+);
+
+apiRouter.get(
+  '/projects/:projectId/gaps',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const projectIdParsed = ProjectIdParamSchema.safeParse(req.params.projectId);
+    if (!projectIdParsed.success) {
+      return res.status(400).json({ error: 'Invalid project ID.' });
+    }
+
+    try {
+      const gaps = await listProjectGaps(req.dbUser!.id, projectIdParsed.data);
+      if (!gaps) {
+        return res.status(404).json({ error: 'Project not found.' });
+      }
+      return res.json({ gaps });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to load project gaps.';
       return res.status(500).json({ error: message });
     }
   }

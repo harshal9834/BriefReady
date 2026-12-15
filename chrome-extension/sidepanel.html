@@ -114,6 +114,9 @@
           <button type="button" id="toggle-capture-btn" class="btn btn-secondary">
             Start Live Captions
           </button>
+          <button type="button" id="pause-capture-btn" class="btn btn-ghost hidden">
+            Pause
+          </button>
           <button type="button" id="clear-transcript-btn" class="btn btn-ghost">
             Clear
           </button>
@@ -122,6 +125,18 @@
         <p id="capture-status" class="status-text">
           Turn on Closed Captions (CC) in your call, or type/paste notes below.
         </p>
+
+        <!-- Real-Time Sync Telemetry Bar -->
+        <div class="sync-bar" id="sync-bar">
+          <div class="sync-meta">
+            <span id="sync-state-badge" class="sync-badge">Idle</span>
+            <span id="pending-count-label" class="mono-meta">0 pending</span>
+          </div>
+          <button type="button" id="retry-sync-btn" class="link-btn hidden">
+            Retry Sync
+          </button>
+        </div>
+        <p id="sync-error-text" class="status-text error hidden"></p>
 
         <div class="field">
           <label for="transcript-text">Captured Captions / Meeting Notes</label>
@@ -133,7 +148,7 @@
         </div>
 
         <button type="button" id="send-btn" class="btn btn-primary full-width">
-          Send to BriefReady &amp; Analyze
+          Complete &amp; Analyze in BriefReady
         </button>
 
         <p id="send-status" class="status-text"></p>
@@ -156,6 +171,8 @@
       </section>
     </main>
 
+    <script src="shared/constants.js"></script>
+    <script src="core/syncManager.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

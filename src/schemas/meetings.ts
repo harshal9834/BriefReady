@@ -2,6 +2,12 @@ import { z } from 'zod';
 
 export const MeetingIdParamSchema = z.coerce.number().int().positive();
 export const QuestionIdParamSchema = z.coerce.number().int().positive();
+export const GapIdParamSchema = z.coerce.number().int().positive();
+
+const optionalProjectIdSchema = z
+  .union([z.coerce.number().int().positive(), z.literal(''), z.null()])
+  .optional()
+  .transform((val) => (typeof val === 'number' ? val : null));
 
 export const MeetingUploadMetadataSchema = z.object({
   projectName: z
@@ -18,9 +24,7 @@ export const MeetingUploadMetadataSchema = z.object({
     .string()
     .trim()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Meeting date must be in YYYY-MM-DD format.'),
-  projectId: z
-    .union([z.coerce.number().int().positive(), z.literal(''), z.null(), z.undefined()])
-    .transform((val) => (typeof val === 'number' ? val : null)),
+  projectId: optionalProjectIdSchema,
   consentConfirmed: z
     .union([z.boolean(), z.literal('true'), z.literal('false')])
     .transform((val) => val === true || val === 'true')
@@ -45,9 +49,7 @@ export const MeetingIngestSchema = z.object({
     .string()
     .trim()
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Meeting date must be in YYYY-MM-DD format.'),
-  projectId: z
-    .union([z.coerce.number().int().positive(), z.literal(''), z.null(), z.undefined()])
-    .transform((val) => (typeof val === 'number' ? val : null)),
+  projectId: optionalProjectIdSchema,
   sourceType: z
     .enum([
       'transcript_upload',
@@ -202,9 +204,88 @@ export const UpdateMeetingQuestionSchema = z.object({
   clientAnswer: z.string().trim().max(3000).nullable().optional(),
 });
 
+export const UpdateMeetingGapSchema = z.object({
+  status: z.enum(['open', 'applied', 'dismissed']),
+});
+
 export const ApplyMeetingUpdatesSchema = z.object({
   projectId: z.number().int().positive(),
   selectedRequirementIds: z.array(z.number().int().positive()).max(100).default([]),
   selectedGapIds: z.array(z.number().int().positive()).max(100).default([]),
   selectedQuestionIds: z.array(z.number().int().positive()).max(100).default([]),
+});
+
+export const MeetingSourceTypeEnum = z.enum([
+  'transcript_upload',
+  'google_meet',
+  'zoom',
+  'microsoft_teams',
+  'chrome_extension',
+]);
+
+export const MeetingSessionCreateSchema = z.object({
+  clientSessionId: z.string().trim().min(6).max(120),
+  externalMeetingKey: z.string().trim().max(160).optional(),
+  projectId: optionalProjectIdSchema,
+  projectName: z.string().trim().min(1).max(160).default('Client Project'),
+  meetingTitle: z.string().trim().min(1).max(200).default('Live Client Meeting'),
+  meetingDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Meeting date must be in YYYY-MM-DD format.'),
+  sourceType: MeetingSourceTypeEnum.default('chrome_extension'),
+  consentConfirmed: z
+    .boolean()
+    .refine((val) => val === true, {
+      message: 'Explicit participant consent is required to start a live meeting session.',
+    }),
+});
+
+export const MeetingCaptionItemSchema = z.object({
+  captionId: z.string().trim().min(2).max(160),
+  platform: MeetingSourceTypeEnum.default('chrome_extension'),
+  speakerId: z.string().trim().max(120).nullable().optional(),
+  speakerName: z.string().trim().max(120).nullable().optional(),
+  text: z.string().trim().min(1).max(4000),
+  timestamp: z.string().trim().max(40).nullable().optional(),
+  capturedAt: z.string().trim().max(64).optional(),
+  sequenceNumber: z.coerce.number().int().min(1).max(1000000),
+  captureStatus: z.enum(['interim', 'final']).default('final'),
+  sourceMetadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const MeetingCaptionBatchSchema = z.object({
+  captions: z
+    .array(MeetingCaptionItemSchema)
+    .min(1, 'At least one caption item is required.')
+    .max(100, 'Batch size cannot exceed 100 captions.'),
+  captureStatus: z
+    .enum([
+      'idle',
+      'waiting_for_captions',
+      'capturing',
+      'paused',
+      'unavailable',
+      'completed',
+      'interrupted',
+    ])
+    .optional(),
+  meetingStatus: z
+    .enum(['detected', 'active', 'capturing', 'syncing', 'sync_pending', 'completed', 'interrupted'])
+    .optional(),
+});
+
+export const MeetingCompleteSchema = z.object({
+  status: z.enum(['completed', 'interrupted']).default('completed'),
+  autoAnalyze: z.boolean().optional().default(false),
+  forceReanalyze: z.boolean().optional().default(false),
+});
+
+export const MeetingAnalyzeOptionsSchema = z.object({
+  forceReanalyze: z.boolean().optional().default(false),
+});
+
+export const MeetingCaptionsQuerySchema = z.object({
+  afterSeq: z.coerce.number().int().min(0).optional().default(0),
+  limit: z.coerce.number().int().min(1).max(1000).optional().default(500),
 });

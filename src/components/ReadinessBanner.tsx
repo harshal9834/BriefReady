@@ -55,12 +55,12 @@ export function ReadinessBanner({
     <div className={`rounded-xl border p-5 ${meta.containerClass}`}>
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <Icon className={`w-4 h-4 shrink-0 ${meta.titleClass}`} />
             <span className="text-xs font-medium text-[#475569]">
               Development Readiness Check
             </span>
-            <span aria-hidden="true" className="text-[#94A3B8]">
+            <span aria-hidden="true" className="hidden sm:inline text-[#94A3B8]">
               ·
             </span>
             <span className={`text-sm font-semibold ${meta.titleClass}`}>

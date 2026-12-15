@@ -5,9 +5,18 @@ import {
   getUserByEmail,
 } from '../db/users.ts';
 import { hashPassword, signAuthJwt, verifyPassword } from '../lib/jwt.ts';
+import { logger } from '../lib/logger.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { createRateLimiter } from '../middleware/security.ts';
 
 export const authRouter = Router();
+
+const authAttemptLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 25,
+  keyPrefix: 'auth-attempt',
+  message: 'Too many authentication attempts. Please wait 15 minutes and try again.',
+});
 
 const RegisterSchema = z.object({
   email: z.string().trim().email('Please enter a valid email address.').max(254),
@@ -27,7 +36,7 @@ const LoginSchema = z.object({
   password: z.string().min(1, 'Please enter your password.').max(128),
 });
 
-authRouter.post('/register', async (req, res: Response) => {
+authRouter.post('/register', authAttemptLimiter, async (req, res: Response) => {
   const parsed = RegisterSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -69,14 +78,23 @@ authRouter.post('/register', async (req, res: Response) => {
       },
     });
   } catch (error) {
-    console.error('User registration failed:', error);
+    const pgCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: string }).code)
+        : undefined;
+    if (pgCode === '23505') {
+      return res.status(409).json({
+        error: 'An account with this email already exists. Please sign in instead.',
+      });
+    }
+    logger.error('User registration failed', { error });
     return res.status(500).json({
       error: 'Unable to create your account right now. Please try again.',
     });
   }
 });
 
-authRouter.post('/login', async (req, res: Response) => {
+authRouter.post('/login', authAttemptLimiter, async (req, res: Response) => {
   const parsed = LoginSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
@@ -110,7 +128,7 @@ authRouter.post('/login', async (req, res: Response) => {
       },
     });
   } catch (error) {
-    console.error('User login failed:', error);
+    logger.error('User login failed', { error });
     return res.status(500).json({
       error: 'Unable to sign in right now. Please try again.',
     });
@@ -130,6 +148,7 @@ authRouter.get('/me', requireAuth, (req: AuthRequest, res: Response) => {
 
 authRouter.post('/token', requireAuth, (req: AuthRequest, res: Response) => {
   const u = req.dbUser!;
+  const expiresIn = 3600;
   const token = signAuthJwt(
     {
       sub: u.uid,
@@ -137,8 +156,12 @@ authRouter.post('/token', requireAuth, (req: AuthRequest, res: Response) => {
       email: u.email,
       name: u.displayName,
     },
-    3600 // 1-hour token for Chrome Extension Side Panel
+    expiresIn // 1-hour token for Chrome Extension Side Panel (proactively refreshable while valid)
   );
-  return res.json({ token, expiresIn: 3600 });
+  return res.json({
+    token,
+    expiresIn,
+    expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+  });
 });
 

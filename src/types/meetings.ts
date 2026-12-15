@@ -7,7 +7,56 @@ export type MeetingSourceType =
   | 'microsoft_teams'
   | 'chrome_extension';
 
-export type MeetingStatus = 'uploaded' | 'analyzing' | 'analyzed' | 'failed';
+export type MeetingStatus =
+  | 'detected'
+  | 'active'
+  | 'capturing'
+  | 'syncing'
+  | 'sync_pending'
+  | 'completed'
+  | 'interrupted'
+  | 'uploaded'
+  | 'analyzing'
+  | 'analyzed'
+  | 'failed';
+
+export type MeetingCaptureStatus =
+  | 'idle'
+  | 'waiting_for_captions'
+  | 'capturing'
+  | 'paused'
+  | 'unavailable'
+  | 'completed'
+  | 'interrupted';
+
+export type CaptionSegmentStatus = 'interim' | 'final';
+
+export interface MeetingCaptionRecord {
+  id: number;
+  meetingId: number;
+  captionId: string;
+  platform: MeetingSourceType;
+  speakerId: string | null;
+  speakerName: string | null;
+  text: string;
+  timestamp: string | null;
+  capturedAt: string;
+  sequenceNumber: number;
+  captureStatus: CaptionSegmentStatus;
+  sourceMetadata: Record<string, unknown> | null;
+}
+
+export interface CaptionBatchAckResponse {
+  meetingId: number;
+  acceptedCaptionIds: string[];
+  alreadyExistingCaptionIds: string[];
+  rejectedCaptions: Array<{ captionId: string; reason: string }>;
+  totalCaptions: number;
+  wordCount: number;
+  lastSyncedAt: string;
+  meetingStatus: MeetingStatus;
+  captureStatus: MeetingCaptureStatus;
+}
 
 export type MeetingFileType =
   | 'txt'
@@ -15,26 +64,6 @@ export type MeetingFileType =
   | 'pdf'
   | 'google_doc'
   | 'live_capture';
-
-export interface GoogleMeetConferenceItem {
-  conferenceRecordName: string;
-  meetingCode: string;
-  startTime: string;
-  endTime: string | null;
-  transcriptName: string | null;
-  transcriptState: string | null;
-  googleDocId: string | null;
-  googleDocExportUri: string | null;
-}
-
-export interface GoogleDriveFileItem {
-  id: string;
-  name: string;
-  mimeType: string;
-  modifiedTime: string;
-  size: number | null;
-  webViewLink: string | null;
-}
 
 export interface IngestMeetingPayload {
   projectName: string;
@@ -178,6 +207,10 @@ export interface MeetingSummaryRecord {
   meetingDate: string;
   sourceType: MeetingSourceType;
   status: MeetingStatus;
+  captureStatus?: MeetingCaptureStatus | null;
+  lastSyncedAt?: string | null;
+  syncError?: string | null;
+  captionCount?: number;
   filename: string | null;
   wordCount: number;
   readinessStatus: ReadinessStatus | null;
@@ -201,6 +234,13 @@ export interface MeetingDetailRecord {
   sourceType: MeetingSourceType;
   consentConfirmed: boolean;
   status: MeetingStatus;
+  clientSessionId?: string | null;
+  externalMeetingKey?: string | null;
+  captureStatus?: MeetingCaptureStatus | null;
+  lastSyncedAt?: string | null;
+  syncError?: string | null;
+  endedAt?: string | null;
+  captions?: MeetingCaptionRecord[];
   transcript: MeetingTranscriptRecord | null;
   analysis: MeetingAnalysisRecord | null;
   requirements: MeetingRequirementRecord[];

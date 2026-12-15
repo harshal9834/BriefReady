@@ -9,10 +9,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/tests/envConfig.test.ts src/tests/meetingIntelligence.test.ts src/tests/requirementAndBrief.test.ts src/tests/groqReliability.test.ts src/tests/apiSecurityAndValidation.test.ts src/tests/urlState.test.ts src/tests/phase2Extension.test.ts src/tests/phase2BackendAndSync.test.ts src/tests/phase3Intelligence.test.ts src/tests/phase4Knowledge.test.ts",
+    "db:generate": "drizzle-kit generate --config=src/db/drizzle.config.ts",
+    "db:migrate": "drizzle-kit migrate --config=src/db/drizzle.config.ts"
   },
   "dependencies": {
-    "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
     "@types/pg": "^8.23.1",
@@ -21,8 +23,6 @@
     "drizzle-kit": "^0.31.11",
     "drizzle-orm": "^0.45.4",
     "express": "^4.21.2",
-    "firebase": "^13.4.0",
-    "firebase-admin": "^14.5.1",
     "groq-sdk": "^1.6.0",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",
@@ -37,6 +37,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -44,7 +45,6 @@
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

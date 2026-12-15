@@ -1,7 +1,8 @@
-import { ApiError } from './apiClient.ts';
+import { ApiError, readSseJsonStream } from './apiClient.ts';
 import type { ClarificationPriority } from '../types/briefready.ts';
 import type {
   BriefUpdateHistoryRecord,
+  GapStatus,
   IngestMeetingPayload,
   MeetingAnalysisStageId,
   MeetingDetailRecord,
@@ -9,6 +10,7 @@ import type {
   MeetingSourceType,
   MeetingSummaryRecord,
 } from '../types/meetings.ts';
+import type { MeetingSourceProviderSpec } from '../services/meetingProviders.ts';
 
 async function parseError(res: Response): Promise<string> {
   try {
@@ -20,6 +22,40 @@ async function parseError(res: Response): Promise<string> {
     // ignore parse error
   }
   return `Request failed (${res.status}). Please try again.`;
+}
+
+export async function fetchMeetingProviders(
+  token: string
+): Promise<MeetingSourceProviderSpec[]> {
+  const res = await fetch('/api/meetings/providers', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    throw new ApiError(await parseError(res), res.status);
+  }
+  const data = await res.json();
+  return data.providers ?? [];
+}
+
+export async function updateMeetingGapApi(
+  token: string,
+  meetingId: number,
+  gapId: number,
+  status: GapStatus
+): Promise<MeetingDetailRecord> {
+  const res = await fetch(`/api/meetings/${meetingId}/gaps/${gapId}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ status }),
+  });
+  if (!res.ok) {
+    throw new ApiError(await parseError(res), res.status);
+  }
+  const data = await res.json();
+  return data.meeting;
 }
 
 export async function fetchMeetings(
@@ -115,14 +151,17 @@ export async function ingestMeetingTranscript(
 export async function analyzeMeetingStream(
   token: string,
   meetingId: number,
-  onStage: (stage: MeetingAnalysisStageId, label: string) => void
+  onStage: (stage: MeetingAnalysisStageId, label: string) => void,
+  forceReanalyze = true
 ): Promise<MeetingDetailRecord> {
   const res = await fetch(`/api/meetings/${meetingId}/analyze`, {
     method: 'POST',
     headers: {
       Accept: 'text/event-stream',
+      'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
+    body: JSON.stringify({ forceReanalyze }),
   });
 
   const contentType = res.headers.get('content-type') || '';
@@ -130,52 +169,27 @@ export async function analyzeMeetingStream(
     throw new ApiError(await parseError(res), res.status);
   }
 
-  const reader = res.body?.getReader();
-  if (!reader) {
-    throw new ApiError('Unable to read meeting analysis stream.', 500);
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = '';
   let completed: MeetingDetailRecord | null = null;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split('\n\n');
-    buffer = frames.pop() ?? '';
-
-    for (const frame of frames) {
-      const dataLines = frame
-        .split('\n')
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trim());
-
-      if (dataLines.length === 0) continue;
-
-      const parsed = JSON.parse(dataLines.join('\n')) as {
-        type: 'stage' | 'complete' | 'error';
-        stage?: MeetingAnalysisStageId;
-        label?: string;
-        meeting?: MeetingDetailRecord;
-        error?: string;
-        statusCode?: number;
-      };
-
-      if (parsed.type === 'stage' && parsed.stage && parsed.label) {
-        onStage(parsed.stage, parsed.label);
-      } else if (parsed.type === 'error') {
-        throw new ApiError(
-          parsed.error || 'Meeting analysis failed.',
-          parsed.statusCode || 500
-        );
-      } else if (parsed.type === 'complete' && parsed.meeting) {
-        completed = parsed.meeting;
-      }
+  await readSseJsonStream<{
+    type: 'stage' | 'complete' | 'error';
+    stage?: MeetingAnalysisStageId;
+    label?: string;
+    meeting?: MeetingDetailRecord;
+    error?: string;
+    statusCode?: number;
+  }>(res, (parsed) => {
+    if (parsed.type === 'stage' && parsed.stage && parsed.label) {
+      onStage(parsed.stage, parsed.label);
+    } else if (parsed.type === 'error') {
+      throw new ApiError(
+        parsed.error || 'Meeting analysis failed.',
+        parsed.statusCode || 500
+      );
+    } else if (parsed.type === 'complete' && parsed.meeting) {
+      completed = parsed.meeting;
     }
-  }
+  });
 
   if (!completed) {
     throw new ApiError('Meeting analysis stream closed unexpectedly.', 502);

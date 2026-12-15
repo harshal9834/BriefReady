@@ -45,12 +45,12 @@ const CONSTRAINT_KEYWORDS = [
   'deployment',
 ];
 
-function isNonFunctionalCategory(category: string): boolean {
+export function isNonFunctionalCategory(category: string): boolean {
   const lower = category.toLowerCase();
   return NON_FUNCTIONAL_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
-function isConstraintCategory(category: string): boolean {
+export function isConstraintCategory(category: string): boolean {
   const lower = category.toLowerCase();
   return CONSTRAINT_KEYWORDS.some((kw) => lower.includes(kw));
 }

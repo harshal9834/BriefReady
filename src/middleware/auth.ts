@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { getUserByUid } from '../db/users.ts';
 import { verifyAuthJwt, type AuthJwtPayload } from '../lib/jwt.ts';
+import { logger } from '../lib/logger.ts';
 
 export interface AuthRequest extends Request {
   user?: AuthJwtPayload;
@@ -44,7 +45,7 @@ export const requireAuth = async (
     req.dbUser = dbUser;
     next();
   } catch (error) {
-    console.error('JWT verification failed:', error);
+    logger.warn('JWT verification failed', { error });
     return res.status(401).json({
       error: 'Your session has expired or is invalid. Please sign in again.',
     });

@@ -1,10 +1,16 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getServerConfig, validateStartupEnv } from './src/config/env.ts';
 import { apiRouter } from './src/routes/api.ts';
+import { logger } from './src/lib/logger.ts';
+import {
+  requestLoggerMiddleware,
+  securityHeadersMiddleware,
+} from './src/middleware/security.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,10 +20,13 @@ async function startServer() {
   const { port: PORT, isProduction: isProd } = getServerConfig();
   const app = express();
 
-  // Enforce strict JSON body size limit and basic security headers
+  // Enforce strict JSON body size limits and baseline security headers
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(securityHeadersMiddleware);
+  app.use('/api/meetings/ingest', express.json({ limit: '512kb' }));
   app.use(express.json({ limit: '256kb' }));
+  app.use('/api', requestLoggerMiddleware);
 
   // Scoped CORS exclusively for unpacked/installed Chrome Extension Side Panel requests
   // using explicit Bearer token auth (never wildcard '*' and never cookie credentials)
@@ -60,12 +69,12 @@ async function startServer() {
       if (err.type === 'entity.too.large') {
         return res
           .status(413)
-          .json({ error: 'Request payload is too large. Keep inputs under 256 KB.' });
+          .json({ error: 'Request payload is too large. Keep inputs within allowed limits.' });
       }
       if (err instanceof SyntaxError && 'body' in err) {
         return res.status(400).json({ error: 'Malformed JSON request body.' });
       }
-      console.error('Unhandled server error:', err);
+      logger.error('Unhandled server error', { error: err });
       return res
         .status(500)
         .json({ error: 'An internal server error occurred. Please try again.' });
@@ -81,10 +90,18 @@ async function startServer() {
   const serveProductionBundle =
     isProd || isStartScript || (isRenderRuntime && fs.existsSync(distIndexPath));
 
+  const httpServer = http.createServer(app);
+
   if (!serveProductionBundle) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr:
+          process.env.DISABLE_HMR !== 'true'
+            ? { server: httpServer }
+            : false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -100,7 +117,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(
       `BriefReady server running on http://0.0.0.0:${PORT} (${
         serveProductionBundle ? 'production static dist' : 'vite dev middleware'
